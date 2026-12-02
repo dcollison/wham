@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useState, useMemo, useRef } from 'react';
 import { supabase, isSupabaseConfigured, isDemoRequested, uploadBoulderPhoto, uploadAreaPhoto, deleteStoragePhotos, withTimeout } from '../lib/supabase';
-import { Boulder, Attempt, Comment, Gym, GymArea, Grade, AttemptStatus, LogAttemptParams, BulkAddBouldersParams, FeatureRequest, FeatureCategory, FeatureStatus, BoulderReview, SmileyRating, GradeOpinion } from '../types';
+import { Boulder, Attempt, Comment, Gym, GymArea, Grade, AttemptStatus, LogAttemptParams, BulkAddBouldersParams, FeatureRequest, FeatureCategory, FeatureStatus, BoulderReview, SmileyRating, GradeOpinion, normalizeHoldColor, LEGACY_HOLD_COLOR_MAP } from '../types';
 import {
   INITIAL_GYMS,
   INITIAL_AREAS,
@@ -109,6 +109,15 @@ interface GymContextType {
   deleteSnapshot: (snapshotId: string) => Promise<void>;
 }
 
+const normalizeBoulder = (boulder: Boulder): Boulder => {
+  const normalizedColour = normalizeHoldColor(boulder.hold_colour);
+  return normalizedColour === boulder.hold_colour
+    ? boulder
+    : { ...boulder, hold_colour: normalizedColour };
+};
+
+const normalizeBoulders = (list: Boulder[]): Boulder[] => list.map(normalizeBoulder);
+
 const GymContext = createContext<GymContextType | undefined>(undefined);
 
 export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boolean }> = ({ children, isLocked = false }) => {
@@ -135,13 +144,13 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
 
   const [boulders, setBoulders] = useState<Boulder[]>(() => {
     if (isDemoRequested()) {
-      return mergeWinterSeriesBoulders(INITIAL_BOULDERS);
+      return normalizeBoulders(mergeWinterSeriesBoulders(INITIAL_BOULDERS));
     }
     const cached = getStorageJson<Boulder[] | null>(STORAGE_KEYS.BOULDERS, null);
     if (cached && Array.isArray(cached) && cached.length > 0) {
-      return mergeWinterSeriesBoulders(cached);
+      return normalizeBoulders(mergeWinterSeriesBoulders(cached));
     }
-    return mergeWinterSeriesBoulders(INITIAL_BOULDERS);
+    return normalizeBoulders(mergeWinterSeriesBoulders(INITIAL_BOULDERS));
   });
 
   const [attempts, setAttempts] = useState<Attempt[]>(() => {
@@ -602,17 +611,42 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
 
         let missingWinterBoulders: Boulder[] = [];
         if (!bouldersRes.error && Array.isArray(bouldersRes.data)) {
-          const cachedBoulders = getStorageJson<Boulder[]>(STORAGE_KEYS.BOULDERS, []);
-          const mergedFromRemote = mergeWinterSeriesBoulders(bouldersRes.data, new Date(), cachedBoulders);
-          if (bouldersRes.data.length > 0) {
+          // Automatically migrate any legacy Mint -> Green / Wood -> Orange rows in Supabase
+          const legacyMigrations = new Map<string, string[]>();
+          for (const rawBoulder of bouldersRes.data as Boulder[]) {
+            const lowerColour = rawBoulder.hold_colour?.trim().toLowerCase();
+            const mappedTarget = lowerColour ? LEGACY_HOLD_COLOR_MAP[lowerColour] : undefined;
+            if (mappedTarget) {
+              const ids = legacyMigrations.get(mappedTarget) || [];
+              ids.push(rawBoulder.id);
+              legacyMigrations.set(mappedTarget, ids);
+            }
+          }
+          if (legacyMigrations.size > 0 && supabase) {
+            const client = supabase;
+            Promise.all(
+              Array.from(legacyMigrations.entries()).map(([targetColour, ids]) =>
+                client.from('boulders').update({ hold_colour: targetColour }).in('id', ids)
+              )
+            ).catch((e) => console.warn('Note: could not auto-migrate legacy hold colours in Supabase:', e));
+          }
+
+          const normalizedRemoteBoulders = normalizeBoulders(bouldersRes.data as Boulder[]);
+          const cachedBoulders = normalizeBoulders(getStorageJson<Boulder[]>(STORAGE_KEYS.BOULDERS, []));
+          const mergedFromRemote = normalizeBoulders(
+            mergeWinterSeriesBoulders(normalizedRemoteBoulders, new Date(), cachedBoulders)
+          );
+          if (normalizedRemoteBoulders.length > 0) {
             setBoulders((prev) => {
-              const mergedBoulders = mergeWinterSeriesBoulders(bouldersRes.data, new Date(), prev);
+              const mergedBoulders = normalizeBoulders(
+                mergeWinterSeriesBoulders(normalizedRemoteBoulders, new Date(), prev)
+              );
               setStorageJson(STORAGE_KEYS.BOULDERS, mergedBoulders);
               return mergedBoulders;
             });
           }
 
-          const remoteBoulderIds = new Set(bouldersRes.data.map((b: Boulder) => b.id));
+          const remoteBoulderIds = new Set(normalizedRemoteBoulders.map((b: Boulder) => b.id));
           missingWinterBoulders = mergedFromRemote.filter(
             (b) => isWinterSeriesBoulderId(b.id) && !remoteBoulderIds.has(b.id)
           );
@@ -771,8 +805,9 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
           })
           .on('postgres_changes', { event: '*', schema: 'public', table: 'boulders' }, (payload) => {
             if (payload.eventType === 'INSERT') {
-              const incoming = payload.new as Boulder;
-              if (!incoming?.id) return;
+              const rawIncoming = payload.new as Boulder;
+              if (!rawIncoming?.id) return;
+              const incoming = normalizeBoulder(rawIncoming);
               setBoulders((prev) => {
                 if (prev.some((b) => b.id === incoming.id)) return prev;
 
@@ -795,8 +830,9 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
                 return [...prev, incoming];
               });
             } else if (payload.eventType === 'UPDATE') {
-              const incoming = payload.new as Boulder;
-              if (!incoming?.id) return;
+              const rawIncoming = payload.new as Boulder;
+              if (!rawIncoming?.id) return;
+              const incoming = normalizeBoulder(rawIncoming);
               setBoulders((prev) => prev.map((b) => (b.id === incoming.id ? { ...b, ...incoming } : b)));
             } else if (payload.eventType === 'DELETE') {
               const oldId = (payload.old as { id?: string })?.id;
@@ -989,8 +1025,9 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
         ]);
 
         if (!bouldersRes.error && Array.isArray(bouldersRes.data)) {
+          const normalizedRemote = normalizeBoulders(bouldersRes.data as Boulder[]);
           setBoulders(prev => {
-            const mergedBoulders = mergeWinterSeriesBoulders(bouldersRes.data, new Date(), prev);
+            const mergedBoulders = normalizeBoulders(mergeWinterSeriesBoulders(normalizedRemote, new Date(), prev));
             if (
               prev.length === mergedBoulders.length &&
               prev.every((b, idx) =>
@@ -1435,11 +1472,13 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
     const maxCompNum = areaBoulders.reduce((max, b) => Math.max(max, b.comp_number || 0), 0);
     const resolvedCompNumber = isCompClimb ? (compNumber ?? (maxCompNum + 1)) : undefined;
 
+    const normalizedHoldColour = normalizeHoldColor(holdColour);
+
     const newBoulder: Boulder = {
       id: tempBoulderId,
       gym_id: gymId,
       area_id: areaId,
-      hold_colour: holdColour,
+      hold_colour: normalizedHoldColour,
       grade,
       position_order: calculatedPosition,
       notes: notes || null,
@@ -1461,7 +1500,7 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
           .insert({
             gym_id: gymId,
             area_id: areaId,
-            hold_colour: holdColour,
+            hold_colour: normalizedHoldColour,
             grade,
             position_order: calculatedPosition,
             notes: notes || null,
@@ -1573,7 +1612,7 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
         id: tempId,
         gym_id: gymId,
         area_id: areaId,
-        hold_colour: item.holdColour,
+        hold_colour: normalizeHoldColor(item.holdColour),
         grade: item.grade,
         position_order: startPosition + (i * 1.0),
         notes: item.notes?.trim() || null,
@@ -1684,12 +1723,16 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
       compNumber?: number;
     }
   ) => {
+    const normalizedUpdateColour = updates.holdColour !== undefined
+      ? normalizeHoldColor(updates.holdColour)
+      : undefined;
+
     setBoulders(prev => {
       const updated = prev.map(b => {
         if (b.id === boulderId) {
           return {
             ...b,
-            ...(updates.holdColour !== undefined ? { hold_colour: updates.holdColour } : {}),
+            ...(normalizedUpdateColour !== undefined ? { hold_colour: normalizedUpdateColour } : {}),
             ...(updates.grade !== undefined ? { grade: updates.grade } : {}),
             ...(updates.notes !== undefined ? { notes: updates.notes } : {}),
             ...(updates.isComp !== undefined ? { is_comp: updates.isComp } : {}),
@@ -1705,7 +1748,7 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
     if (isSupabaseConfigured && supabase) {
       try {
         const payload: Record<string, any> = {};
-        if (updates.holdColour !== undefined) payload.hold_colour = updates.holdColour;
+        if (normalizedUpdateColour !== undefined) payload.hold_colour = normalizedUpdateColour;
         if (updates.grade !== undefined) payload.grade = updates.grade;
         if (updates.notes !== undefined) payload.notes = updates.notes;
         if (updates.isComp !== undefined) payload.is_comp = updates.isComp;
@@ -1716,7 +1759,7 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
           if (existing) {
             await ensureWinterBoulderInSupabase(boulderId, {
               ...existing,
-              hold_colour: updates.holdColour ?? existing.hold_colour,
+              hold_colour: normalizedUpdateColour ?? normalizeHoldColor(existing.hold_colour),
               grade: updates.grade ?? existing.grade,
               notes: updates.notes !== undefined ? updates.notes : existing.notes,
               is_comp: updates.isComp ?? existing.is_comp ?? true,
@@ -2604,9 +2647,10 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
         setAreas(backup.areas);
         setStorageJson(STORAGE_KEYS.AREAS, backup.areas);
       }
-      if (backup.boulders && backup.boulders.length > 0) {
-        setBoulders(backup.boulders);
-        setStorageJson(STORAGE_KEYS.BOULDERS, backup.boulders);
+      const normalizedBackupBoulders = backup.boulders ? normalizeBoulders(backup.boulders) : [];
+      if (normalizedBackupBoulders.length > 0) {
+        setBoulders(normalizedBackupBoulders);
+        setStorageJson(STORAGE_KEYS.BOULDERS, normalizedBackupBoulders);
       }
       if (backup.attempts && backup.attempts.length > 0) {
         setAttempts(backup.attempts);
@@ -2627,8 +2671,8 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
       // 3. If Supabase is configured, sync restored data to remote
       if (isSupabaseConfigured && supabase) {
         try {
-          if (backup.boulders && backup.boulders.length > 0) {
-            const cleanBoulders = backup.boulders.map((b) => {
+          if (normalizedBackupBoulders.length > 0) {
+            const cleanBoulders = normalizedBackupBoulders.map((b) => {
               const { adjacent_prev, adjacent_next, ...rest } = b;
               return rest;
             });

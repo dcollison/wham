@@ -574,7 +574,7 @@ SELECT
     ('d0000000-0000-0000-' || lpad(r.round_num::text, 4, '0') || '-' || lpad(gs.num::text, 12, '0'))::uuid AS id,
     r.gym_id::uuid AS gym_id,
     r.area_id::uuid AS area_id,
-    (ARRAY['Yellow', 'Mint', 'Green', 'Orange', 'Blue', 'Purple', 'Red', 'Pink', 'Black', 'White', 'Bee', 'Wood'])[((gs.num - 1) % 12) + 1] AS hold_colour,
+    (ARRAY['Yellow', 'Green', 'Orange', 'Blue', 'Purple', 'Red', 'Pink', 'Black', 'White', 'Bee'])[((gs.num - 1) % 10) + 1] AS hold_colour,
     'VB' AS grade,
     gs.num::float8 AS position_order,
     'Big Rock Winter Boulder Series • Round ' || r.round_num || ' (' || r.gym_name || ') #' || gs.num AS notes,
@@ -595,6 +595,10 @@ ON CONFLICT (id) DO UPDATE SET
     comp_number = EXCLUDED.comp_number,
     area_id = EXCLUDED.area_id,
     gym_id = EXCLUDED.gym_id;
+
+-- Migrate legacy hold colours (Mint -> Green, Wood -> Orange)
+UPDATE public.boulders SET hold_colour = 'Green'  WHERE lower(trim(hold_colour)) = 'mint';
+UPDATE public.boulders SET hold_colour = 'Orange' WHERE lower(trim(hold_colour)) = 'wood';
 
 -- Reload PostgREST API schema cache
 NOTIFY pgrst, 'reload schema';

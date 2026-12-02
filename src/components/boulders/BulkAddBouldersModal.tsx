@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { Boulder, Grade, GRADES, HOLD_COLORS, GymArea, BulkAddBoulderItem, BulkAddBouldersParams } from '../../types';
+import { Boulder, Grade, GRADES, HOLD_COLORS, LEGACY_HOLD_COLOR_MAP, GymArea, BulkAddBoulderItem, BulkAddBouldersParams } from '../../types';
 import { compressImage } from '../../lib/imageCompressor';
 import { isWinterSeriesAreaId } from '../../lib/winterSeries';
 import { HoldSwatch } from './HoldSwatch';
@@ -257,10 +257,12 @@ export const BulkAddBouldersModal: React.FC<BulkAddBouldersModalProps> = ({
       for (const token of tokens) {
         const cleanToken = token.trim();
 
-        // 1. Try matching Hold Colour
+        // 1. Try matching Hold Colour (including legacy Mint -> Green, Wood -> Orange)
         if (!foundColor) {
-          const matchedColor = validColors.find(
-            (c) => c.toLowerCase() === cleanToken.toLowerCase()
+          const lowerToken = cleanToken.toLowerCase();
+          const legacyMapped = LEGACY_HOLD_COLOR_MAP[lowerToken];
+          const matchedColor = legacyMapped || validColors.find(
+            (c) => c.toLowerCase() === lowerToken
           );
           if (matchedColor) {
             foundColor = matchedColor;
@@ -570,7 +572,7 @@ export const BulkAddBouldersModal: React.FC<BulkAddBouldersModalProps> = ({
               </div>
 
               {/* Hold Colour Swatches Grid */}
-              <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
+              <div className="grid grid-cols-4 sm:grid-cols-5 gap-2">
                 {Object.entries(HOLD_COLORS).map(([cName, cfg]) => {
                   const isSelected = curHoldColour === cName;
                   return (

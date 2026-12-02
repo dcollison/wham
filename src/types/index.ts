@@ -195,7 +195,6 @@ export interface HoldColorConfig {
 
 export const HOLD_COLORS: Record<string, HoldColorConfig> = {
   Yellow: { name: 'Yellow', bgClass: 'bg-amber-400', textClass: 'text-amber-950', borderClass: 'border-amber-500', hex: '#E5B83B' },
-  Mint: { name: 'Mint', bgClass: 'bg-emerald-300', textClass: 'text-emerald-950', borderClass: 'border-emerald-400', hex: '#5ECE9D' },
   Green: { name: 'Green', bgClass: 'bg-green-600', textClass: 'text-white', borderClass: 'border-green-700', hex: '#32A378' },
   Orange: { name: 'Orange', bgClass: 'bg-orange-500', textClass: 'text-white', borderClass: 'border-orange-600', hex: '#E07638' },
   Blue: { name: 'Blue', bgClass: 'bg-blue-600', textClass: 'text-white', borderClass: 'border-blue-700', hex: '#4682D7' },
@@ -212,16 +211,40 @@ export const HOLD_COLORS: Record<string, HoldColorConfig> = {
     hex: '#DDA82B',
     isBee: true,
     isStriped: false
-  },
-  Wood: { name: 'Wood', bgClass: 'bg-amber-800', textClass: 'text-white', borderClass: 'border-amber-900', hex: '#8C4E26' }
+  }
 };
+
+/**
+ * Legacy hold colours automatically migrated to active hold colours.
+ */
+export const LEGACY_HOLD_COLOR_MAP: Record<string, string> = {
+  mint: 'Green',
+  wood: 'Orange'
+};
+
+/**
+ * Normalize a hold colour name, mapping removed legacy colours (Mint -> Green, Wood -> Orange)
+ * and canonicalizing casing for active hold colours.
+ */
+export function normalizeHoldColor(colorName: string | null | undefined): string {
+  if (!colorName) return 'Yellow';
+  const trimmed = colorName.trim();
+  if (!trimmed) return 'Yellow';
+  const lower = trimmed.toLowerCase();
+  if (LEGACY_HOLD_COLOR_MAP[lower]) {
+    return LEGACY_HOLD_COLOR_MAP[lower];
+  }
+  const canonical = Object.keys(HOLD_COLORS).find((c) => c.toLowerCase() === lower);
+  return canonical || trimmed;
+}
 
 /**
  * Helper to get CSS style for a hold color swatch (dot/circle/pill).
  * Handles special hold colors like Bee (split into one yellow area and one black area, no stripes).
  */
 export function getHoldSwatchStyle(colorName: string): React.CSSProperties {
-  const isBee = colorName.toLowerCase() === 'bee';
+  const normalized = normalizeHoldColor(colorName);
+  const isBee = normalized.toLowerCase() === 'bee';
   if (isBee) {
     return {
       background: 'linear-gradient(90deg, #DDA82B 0% 50%, #18181B 50% 100%)',
@@ -229,7 +252,7 @@ export function getHoldSwatchStyle(colorName: string): React.CSSProperties {
       backgroundSize: '100% 100%'
     };
   }
-  const config = HOLD_COLORS[colorName];
+  const config = HOLD_COLORS[normalized];
   return {
     backgroundColor: config?.hex || '#64748B'
   };
@@ -246,7 +269,8 @@ export function getHoldCardStyle(colorName: string): {
   badgeBorderColor: string;
   hex: string;
 } {
-  const isBee = colorName.toLowerCase() === 'bee';
+  const normalized = normalizeHoldColor(colorName);
+  const isBee = normalized.toLowerCase() === 'bee';
   if (isBee) {
     return {
       accentBarBackground: 'linear-gradient(180deg, #DDA82B 0%, #DDA82B 50%, #27272A 50%, #27272A 100%)',
@@ -258,7 +282,7 @@ export function getHoldCardStyle(colorName: string): {
     };
   }
 
-  const config = HOLD_COLORS[colorName] || { hex: '#64748B' };
+  const config = HOLD_COLORS[normalized] || { hex: '#64748B' };
   const hex = config.hex;
   return {
     accentBarBackground: hex,

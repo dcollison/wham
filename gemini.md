@@ -64,7 +64,7 @@ Hold colors are tuned for high contrast against dark backgrounds:
 - **Red**: `#DC2626` (crisp crimson red, avoids pinkish tones)
 - **Green**: `#16A34A` (pure grass/emerald green, avoids blueish/teal tones)
 - **Bee**: `#DDA82B` split into **one yellow area and one black area** (half-and-half dual tone, no stripes) to immediately differentiate from pure Yellow holds.
-- **Black, White, Yellow, Blue, Purple, Orange, Pink, Wood**: Defined in `HOLD_COLORS` with dedicated card styles, swatches, and badge gradients.
+- **Black, White, Yellow, Blue, Purple, Orange, Pink**: Defined in `HOLD_COLORS` with dedicated card styles, swatches, and badge gradients.
 
 ### Design Principles
 - **No AI boilerplate looks**: Avoid generic hyper-saturated purple/cyan gradients and overuse of emojis. Use functional icons from `lucide-react`.

@@ -1,5 +1,5 @@
 import React from 'react';
-import { HOLD_COLORS } from '../../types';
+import { HOLD_COLORS, normalizeHoldColor } from '../../types';
 
 interface HoldSwatchProps {
   color: string;
@@ -19,7 +19,7 @@ export const HoldSwatch: React.FC<HoldSwatchProps> = ({
   className = '',
   style
 }) => {
-  const safeColor = typeof color === 'string' && color ? color : 'Yellow';
+  const safeColor = normalizeHoldColor(typeof color === 'string' && color ? color : 'Yellow');
   const isBee = safeColor.toLowerCase() === 'bee';
   const isWhite = safeColor.toLowerCase() === 'white';
   const isBlack = safeColor.toLowerCase() === 'black';

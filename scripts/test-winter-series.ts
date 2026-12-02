@@ -265,15 +265,15 @@ assert(missingToSeed.length === 100, `Expected 100 missing Winter Series boulder
 const r1b1ToSeed = missingToSeed.find(b => b.id === getWinterRoundBoulderId(1, 1))!;
 assert(r1b1ToSeed.hold_colour === 'Purple' && r1b1ToSeed.grade === 'V4', 'Auto-seeded Winter Series boulders must preserve local customizations');
 
-// Verify SQL migration generator parity (100 deterministic UUIDs and 12 hold colours)
-const sqlHoldColours = ['Yellow', 'Mint', 'Green', 'Orange', 'Blue', 'Purple', 'Red', 'Pink', 'Black', 'White', 'Bee', 'Wood'];
+// Verify SQL migration generator parity (100 deterministic UUIDs and 10 hold colours)
+const sqlHoldColours = ['Yellow', 'Green', 'Orange', 'Blue', 'Purple', 'Red', 'Pink', 'Black', 'White', 'Bee'];
 for (const round of WINTER_SERIES_ROUNDS) {
   for (let num = 1; num <= 25; num++) {
     const sqlUuid = `d0000000-0000-0000-${String(round.roundNumber).padStart(4, '0')}-${String(num).padStart(12, '0')}`;
     const tsUuid = getWinterRoundBoulderId(round.roundNumber, num);
     assert(sqlUuid === tsUuid && isWinterSeriesBoulderId(sqlUuid), `SQL UUID mismatch for R${round.roundNumber} #${num}`);
     const seededBoulder = mergedBoulders.find(b => b.id === tsUuid)!;
-    const sqlColour = sqlHoldColours[(num - 1) % 12];
+    const sqlColour = sqlHoldColours[(num - 1) % 10];
     assert(seededBoulder.hold_colour === sqlColour, `Hold colour mismatch for R${round.roundNumber} #${num}: expected ${sqlColour}, got ${seededBoulder.hold_colour}`);
   }
 }
