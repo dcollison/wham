@@ -130,48 +130,106 @@ wham-app/
 ├── package.json                  # Dependencies and scripts
 ├── tailwind.config.js            # Custom colors, fonts (sans, mono, heading, display)
 ├── tsconfig.json                 # TypeScript compiler configuration
-├── vite.config.ts                # Vite build config with manual chunk splitting
+├── vite.config.ts                # Vite build config with node_modules vendor chunk splitting
 ├── supabase_schema.sql           # Canonical Supabase PostgreSQL schema & RLS policies
 ├── seed.sql                      # Seed data for gyms, areas, climbers, and initial problems
+├── scripts/
+│   ├── test-elo-demarcations.ts  # ELO, pyramid depth, Peak Elo, stats & domain unit tests
+│   └── test-winter-series.ts     # Winter Series, Comp Wall & Monthly Comp scoring tests
 └── src/
     ├── main.tsx                  # App entry point
-    ├── App.tsx                   # Main root view, hash routing, modal states
-    ├── index.css                 # Base layer typography, dark theme variables, custom scrollbars
+    ├── App.tsx                   # Slim root shell, lazy views/modals, passcode gate
+    ├── index.css                 # Typography, dark theme variables, reduced-motion & touch CSS
     ├── types/
-    │   └── index.ts              # Interfaces (Boulder, Attempt, Profile, Gym) and hold color logic
+    │   └── index.ts              # Interfaces (Boulder, Attempt, Profile, Gym), HOLD_COLORS & guards
+    ├── hooks/
+    │   └── useHashRoute.ts       # Hash routing (#/boulders, #/feed, #/stats, #/settings)
     ├── context/
-    │   ├── AuthContext.tsx       # Profile switcher, accent colors, Supabase auth
-    │   └── GymContext.tsx        # Central data store (boulders, attempts, comments, sync)
+    │   ├── AuthContext.tsx       # Split AuthState / AuthActions providers & climbersById Map
+    │   ├── auth/                 # types, profileHelpers, useAuthSync, useAuthActions
+    │   ├── GymContext.tsx        # Split GymData / GymIndexes (O(1) Maps) / GymActions providers
+    │   └── gym/                  # types, indexes, hydration (lazy seedData), pendingQueue,
+    │                             # realtimeChannel, realtimeSync, confetti (lazy),
+    │                             # useBoulderActions, useAttemptActions, useAreaActions,
+    │                             # useReviewActions, useBackupActions, useFeatureRequestActions
     ├── lib/
-    │   ├── compScoring.ts        # Gym competition points & leaderboard logic
-    │   ├── imageCompressor.ts    # Canvas-based client photo compressor
-    │   └── supabase.ts           # Supabase client initialization
+    │   ├── supabase.ts           # Supabase client initialization & storage uploads
+    │   ├── storage.ts            # Quota/SSR-safe localStorage helpers & keys
+    │   ├── backup.ts             # Backup export/validation & local/cloud snapshot helpers
+    │   ├── imageCompressor.ts    # Canvas-based client photo compressor (1200px JPEG 0.75)
+    │   ├── domainUtils.ts        # Shared O(1) grade, status, month-window & Map helpers
+    │   ├── compScoring.ts        # Monthly Comp & Hall of Fame leaderboard engine
+    │   ├── compWallScoring.ts    # Regular Comp Wall (10/7/4) scoring engine
+    │   ├── winterSeries.ts       # Winter Series rounds, pre-populated boulders & re-exports
+    │   ├── winterSeriesScoring.ts# Winter Series (3/2/1/0 + Zone) scoring engine
+    │   ├── ratingEngine.ts       # 60-day Elo & Peak Elo rating engine
+    │   ├── eloDemarcations.ts    # Elo demarcation tiers & pyramid volume rules
+    │   ├── statsEngine.ts        # Personal & group stats, circuits & accolades engine
+    │   ├── reviews.ts            # 3-tier climb quality & grade consensus analytics
+    │   ├── resetStatus.ts        # Wall reset age calculation & batch area map
+    │   ├── defaultProfiles.ts    # Lightweight static crew fallback profiles
+    │   ├── seedData.ts           # Lazy-loaded offline/demo dataset (separate chunk)
+    │   └── mockData.ts           # Re-export shim for scripts/seed.ts
     └── components/
         ├── Header.tsx            # Gym switcher, area selector, brand wordmark, quick actions
         ├── Navigation.tsx        # Bottom tab bar (Boulders, Feed, Stats, Settings)
-        ├── ClimberAvatar.tsx     # Climber avatar with custom icons & accent colors
+        ├── ClimberAvatar.tsx     # Memoized climber avatar with custom icons & accent colors
+        ├── WhamLogo.tsx          # Brand wordmark & badge
+        ├── PasscodeGate.tsx      # Crew passcode gate & hook
+        ├── ErrorBoundary.tsx     # Crash recovery boundary preserving local snapshots
+        ├── ui/                   # ModalShell (stack-aware, scroll-locked), LoadingFallback,
+        │                         # WelcomeClimberModal
         ├── boulders/
-        │   ├── BoulderCard.tsx           # Compact clockwise ticklist card
-        │   ├── BoulderDetailModal.tsx    # Full details, beta notes, zoom photo, comments
-        │   ├── BoulderFilters.tsx        # Grade strip, hold color filter, search
-        │   ├── QuickLogModal.tsx         # Fast flash / sent / project logging stepper
+        │   ├── BouldersView.tsx          # Main clockwise ticklist view & filter state
+        │   ├── BoulderCard.tsx           # Memoized compact clockwise ticklist card
+        │   ├── BoulderFilters.tsx        # Filter orchestrator (delegates to filters/)
+        │   ├── BoulderDetailModal.tsx    # Full climb details, edit, reviews & beta thread
+        │   ├── QuickLogModal.tsx         # 1–2 tap chalky-hand flash/sent/project logger
         │   ├── AddBoulderModal.tsx       # Single boulder entry with photo upload
-        │   ├── BulkAddBouldersModal.tsx  # Multi-climb bulk logger for resets
+        │   ├── BulkAddBouldersModal.tsx  # Multi-climb bulk logger for wall resets
         │   ├── AreaResetModal.tsx        # Archive entire sector confirmation
+        │   ├── AreaPhotoBanner.tsx       # Collapsible wall overview photo banner
+        │   ├── AreaPhotoModal.tsx        # Wall photo viewer/uploader modal
+        │   ├── PhotoLightboxModal.tsx    # Fullscreen zoomable photo lightbox
         │   ├── CompWallBanner.tsx        # Comp wall sector leaderboard banner
-        │   ├── HoldBadge.tsx             # Swatch and high-contrast grade pill
-        │   └── ClimberStatusPills.tsx    # Small crew status chips
+        │   ├── BoulderReviewPicker.tsx   # Climb quality & grade opinion picker
+        │   ├── HoldBadge.tsx             # Memoized high-contrast hold & grade pill
+        │   ├── HoldSwatch.tsx            # Memoized hold color swatch (incl. Bee dual-tone)
+        │   ├── ClimberStatusPills.tsx    # Memoized O(1) crew status chips
+        │   ├── filters/                  # StatusAndGradeBar, ActiveFilterChips, FilterSheetModal,
+        │   │                             # GradeRangeFilter, HoldColorFilter, types
+        │   ├── list/                     # BoulderQuickActions
+        │   └── modals/                   # Shared (HoldColorPicker, GradePicker, PhotoUploadField,
+        │                                 # BoulderNavStepper), Detail/*, QuickLog/*, Bulk/*
         ├── feed/
         │   ├── CrewFeedView.tsx          # Dual-tab view: Recent Sends & Beta Discussion
-        │   └── RecentSendsFeed.tsx       # Chronological send stream
+        │   ├── RecentSendsFeed.tsx       # Paginated chronological send stream
+        │   └── SendFeedItemCard.tsx      # Memoized send item card
+        ├── beta/
+        │   ├── BetaDiscussionView.tsx    # Paginated gym beta comments feed
+        │   └── BetaCommentCard.tsx       # Memoized beta comment card
         ├── leaderboard/
-        │   └── CompLeaderboard.tsx       # Podium view, points breakdown, standings
+        │   ├── CompLeaderboard.tsx       # Leaderboard shell (Monthly Comp & Winter Series)
+        │   ├── MonthlyCompView.tsx       # Monthly Comp & Active Wall Set standings
+        │   ├── WinterSeriesView.tsx      # Winter Series orchestrator + round/overall subviews
+        │   └── ...                       # LeaderboardPodium, StandingRow, MonthSelector,
+        │                                 # HallOfFameSection, ScoringRulesModal, Winter* views
         ├── stats/
-        │   ├── StatsDashboard.tsx        # Personal & group analytics dashboard
-        │   ├── StatsOverview.tsx         # Progression charts, circuits, and review analytics
-        │   └── StatsEloCard.tsx          # Climber ELO rating card
+        │   ├── StatsDashboard.tsx        # Personal & group analytics shell
+        │   ├── StatsOverview.tsx         # Section orchestrator for analytics & charts
+        │   ├── StatsEloCard.tsx          # Climber Elo card orchestrator
+        │   ├── selectors.ts              # Memoized pure O(A+B) stats/chart selectors
+        │   └── ...                       # StatsScopeBar, KpiStrip, Elo*, GradePyramidSection,
+        │                                 # GradeConversionSection, ProgressTimeline*,
+        │                                 # GymCoverageSection, ReviewAnalyticsSection, AccoladesSection
         └── settings/
-            └── CircleView.tsx            # Crew profiles, backups, storage manager, roadmap
+            ├── CircleView.tsx            # Crew settings, backups, storage & roadmap shell
+            ├── CrewSettingsTab.tsx       # Roster, profile editor, add climber & sync card
+            ├── BackupsSettingsTab.tsx    # Safe export vs. confirmed destructive restore & snapshots
+            ├── PhotoStorageManager.tsx   # Storage quota, asset list & safe orphan pruning
+            ├── RoadmapTab.tsx            # Feature requests & voting
+            ├── FeatureRequestModal.tsx   # ModalShell-backed feature idea submission
+            └── ConfirmDialog.tsx         # Reusable ModalShell confirmation dialog
 ```
 
 ---

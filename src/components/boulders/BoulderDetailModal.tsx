@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { useAuthState } from '../../context/AuthContext';
 import { useGymActions, useGymData, useGymIndexes } from '../../context/GymContext';
 import {
@@ -320,20 +319,15 @@ export const BoulderDetailModal: React.FC<BoulderDetailModalProps> = ({
   if (!isOpen || !boulder) return null;
 
   const lightboxNode =
-    isLightboxOpen && boulder.image_url && typeof document !== 'undefined'
-      ? createPortal(
-          <div className="fixed inset-0 z-[60] pointer-events-none [&>*]:pointer-events-auto">
-            <PhotoLightboxModal
-              isOpen={true}
-              onClose={() => setIsLightboxOpen(false)}
-              imageUrl={boulder.image_url}
-              title={`#${boulder.display_order ?? Math.round(boulder.position_order)} • ${boulder.hold_colour} ${boulder.grade}`}
-              subtitle={resolvedAreaName}
-            />
-          </div>,
-          document.body
-        )
-      : null;
+    isLightboxOpen && boulder.image_url ? (
+      <PhotoLightboxModal
+        isOpen={true}
+        onClose={() => setIsLightboxOpen(false)}
+        imageUrl={boulder.image_url}
+        title={`#${boulder.display_order ?? Math.round(boulder.position_order)} • ${boulder.hold_colour} ${boulder.grade}`}
+        subtitle={resolvedAreaName}
+      />
+    ) : null;
 
   return (
     <>
@@ -345,7 +339,6 @@ export const BoulderDetailModal: React.FC<BoulderDetailModalProps> = ({
         closeOnEscape={!isLightboxOpen && !isBusy}
         closeOnBackdrop={!isLightboxOpen && !isBusy}
         ariaLabel={`Climb details: ${boulder.hold_colour} ${boulder.grade}`}
-        bodyClassName="flex flex-col"
       >
         <BoulderDetailHeader
           boulder={boulder}

@@ -5,8 +5,9 @@ import { BoulderCard } from './BoulderCard';
 import { AreaPhotoBanner } from './AreaPhotoBanner';
 import { BoulderFilters, BoulderFiltersState } from './BoulderFilters';
 import { BannerLoadingSkeleton, BouldersLoadingSkeleton } from '../ui';
-import { Attempt, Boulder, Grade, GRADES } from '../../types';
+import { Attempt, Boulder } from '../../types';
 import { STORAGE_KEYS, getStorageString } from '../../lib/storage';
+import { GRADE_INDEX_MAP } from '../../lib/domainUtils';
 import { computeAreaResetInfoMap } from '../../lib/resetStatus';
 import { calcBoulderReviewSummary, BoulderReviewSummary } from '../../lib/reviews';
 import { Plus, Compass, Filter, RotateCcw, Layers, Clock, Loader2 } from 'lucide-react';
@@ -16,10 +17,6 @@ const CompWallBanner = React.lazy(() =>
 );
 
 const EMPTY_ATTEMPTS: Attempt[] = [];
-
-const GRADE_INDEX_MAP: ReadonlyMap<Grade, number> = new Map(
-  GRADES.map((grade, idx) => [grade, idx])
-);
 
 // Persist active filters across tab switches within the same session without bloating App.tsx
 let sessionBoulderFilters: BoulderFiltersState | null = null;

@@ -189,6 +189,8 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   const backdropPointerDownRef = useRef<boolean>(false);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const closeOnEscapeRef = useRef(closeOnEscape);
+  closeOnEscapeRef.current = closeOnEscape;
 
   // Register on modal stack + handle Escape ONLY when this modal is topmost
   useEffect(() => {
@@ -198,7 +200,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      if (!closeOnEscape) return;
+      if (!closeOnEscapeRef.current) return;
       if (!isTopmostModal(modalId)) return;
 
       event.preventDefault();
@@ -211,7 +213,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
       window.removeEventListener('keydown', handleKeyDown, true);
       removeModalFromStack(modalId);
     };
-  }, [isOpen, modalId, closeOnEscape]);
+  }, [isOpen, modalId]);
 
   // Ref-counted body scroll lock
   useEffect(() => {
