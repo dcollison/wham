@@ -1,5 +1,6 @@
 import { Component, ErrorInfo, ReactNode } from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { STORAGE_KEYS } from '../lib/storage';
 
 interface Props {
   children: ReactNode;
@@ -32,7 +33,11 @@ export class ErrorBoundary extends Component<Props, State> {
 
   public handleClearCacheAndReload = () => {
     try {
-      const keysToPreserve = ['wham_safety_snapshots_v1'];
+      const keysToPreserve: string[] = [
+        'wham_safety_snapshots_v1',
+        STORAGE_KEYS.LOCAL_SNAPSHOTS,
+        STORAGE_KEYS.SNAPSHOTS_META
+      ];
       const preserved: Record<string, string> = {};
       for (const k of keysToPreserve) {
         const val = localStorage.getItem(k);
@@ -55,14 +60,17 @@ export class ErrorBoundary extends Component<Props, State> {
   public render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-carbon text-slate-100 flex flex-col items-center justify-center p-6 text-center select-none">
+        <div
+          role="alert"
+          className="min-h-screen bg-carbon text-slate-100 flex flex-col items-center justify-center p-6 pt-safe pb-safe text-center select-none"
+        >
           <div className="w-full max-w-sm bg-surface border border-white/[0.08] rounded-3xl p-5 shadow-2xl flex flex-col items-center gap-4">
             <div className="w-12 h-12 rounded-lg bg-rose-950/80 border border-rose-800/80 text-rose-400 flex items-center justify-center">
               <AlertTriangle className="w-6 h-6" />
             </div>
 
             <div className="flex flex-col gap-1">
-              <h2 className="text-base font-bold text-white">
+              <h2 className="font-mono text-base font-bold text-white">
                 {this.props.fallbackTitle || 'Something went wrong'}
               </h2>
               <p className="text-xs text-slate-400 leading-relaxed">
@@ -79,7 +87,7 @@ export class ErrorBoundary extends Component<Props, State> {
               <button
                 type="button"
                 onClick={this.handleReset}
-                className="w-full py-2.5 px-4 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 active-press transition-colors shadow"
+                className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 active-press transition-colors shadow"
               >
                 <RotateCcw className="w-4 h-4 stroke-[2.5]" />
                 <span>Reload App</span>
@@ -87,9 +95,9 @@ export class ErrorBoundary extends Component<Props, State> {
               <button
                 type="button"
                 onClick={this.handleClearCacheAndReload}
-                className="w-full py-2 px-4 rounded-lg bg-surface-elevated hover:bg-surface-high text-slate-200 border border-white/[0.08] font-semibold text-xs flex items-center justify-center gap-2 active-press transition-colors"
+                className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-surface-elevated hover:bg-surface-high text-slate-200 border border-white/[0.08] font-semibold text-xs flex items-center justify-center gap-2 active-press transition-colors"
               >
-                <span>Clear Cache & Reload</span>
+                <span>Clear Cache &amp; Reload</span>
               </button>
             </div>
           </div>
