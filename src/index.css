@@ -42,6 +42,15 @@
     -webkit-user-select: text;
   }
 
+  button, a, [role="button"], select, summary {
+    touch-action: manipulation;
+  }
+
+  button, [role="button"] {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
   ::selection {
     background-color: var(--wham-accent, #F59E0B);
     color: #000000;
@@ -80,21 +89,6 @@
 .active-press:active {
   transform: scale(0.97);
   opacity: 0.92;
-}
-
-/* Glassmorphism styling */
-.glass-panel {
-  background: rgba(17, 20, 29, 0.84);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.07);
-}
-
-.glass-dock {
-  background: rgba(11, 14, 21, 0.88);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 @keyframes shake {
@@ -149,13 +143,22 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
   .animate-shake,
   .animate-fadeIn,
   .animate-pop,
   .animate-in.fade-in,
   .animate-in.slide-in-from-bottom-6,
-  .animate-in.zoom-in-95,
-  .animate-float-up {
+  .animate-in.zoom-in-95 {
     animation: none;
   }
   .active-press:active {
@@ -189,7 +192,8 @@
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0.75rem));
 }
 
-/* Numeric alignment utility */
+/* Numeric alignment utility & Space Mono numeric readout consistency */
+.font-mono,
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
@@ -203,29 +207,6 @@
 }
 .sheet-elevated {
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.09), 0 -12px 36px -4px rgba(0, 0, 0, 0.65);
-}
-
-/* Float-up celebration animation for reactions */
-@keyframes floatUp {
-  0% {
-    opacity: 0;
-    transform: scale(0.6) translateY(10px);
-  }
-  25% {
-    opacity: 1;
-    transform: scale(1.2) translateY(-10px);
-  }
-  75% {
-    opacity: 1;
-    transform: scale(1) translateY(-25px);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(0.9) translateY(-40px);
-  }
-}
-.animate-float-up {
-  animation: floatUp 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 /* Off-screen layout & paint optimization for lists & sections (deferred rendering) */

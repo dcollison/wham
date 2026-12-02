@@ -1,5 +1,8 @@
+import type { AttemptStatus } from '../types';
+
 /**
  * Consolidated LocalStorage Key Names and Typed Storage Helpers for Wham.
+ * Resilient to SSR, private browsing SecurityError, QuotaExceededError, and corrupted JSON.
  */
 
 export const STORAGE_KEYS = {
@@ -28,7 +31,7 @@ export interface PendingAttempt {
   id: string;
   boulder_id: string;
   user_id: string;
-  status: 'attempted' | 'sent' | 'flashed';
+  status: AttemptStatus;
   attempt_count: number;
   logged_at: string;
   timestamp: number;
@@ -55,37 +58,143 @@ export interface PendingDelete {
 
 export type StorageKey = (typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS] | string;
 
-export function getStorageJson<T>(key: StorageKey, fallback: T): T {
+function getSafeStorage(): Storage | null {
   try {
-    const item = localStorage.getItem(key);
-    if (!item) return fallback;
-    return JSON.parse(item) as T;
+    if (typeof globalThis === 'undefined' || !('localStorage' in globalThis)) {
+      return null;
+    }
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function isStorageAvailable(): boolean {
+  const storage = getSafeStorage();
+  if (!storage) return false;
+  try {
+    const testKey = '__wham_storage_probe__';
+    storage.setItem(testKey, '1');
+    storage.removeItem(testKey);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const candidate = err as { name?: string; code?: number };
+  return (
+    candidate.name === 'QuotaExceededError' ||
+    candidate.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    candidate.code === 22 ||
+    candidate.code === 1014
+  );
+}
+
+export function getStorageJson<T>(
+  key: StorageKey,
+  fallback: T,
+  validator?: (value: unknown) => value is T
+): T {
+  const storage = getSafeStorage();
+  if (!storage) return fallback;
+
+  let raw: string | null;
+  try {
+    raw = storage.getItem(key);
   } catch (err) {
-    console.warn(`Error reading localStorage key "${key}":`, err);
+    console.warn(`Error accessing localStorage key "${key}":`, err);
+    return fallback;
+  }
+
+  if (raw === null || raw.trim() === '') {
+    return fallback;
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(raw);
+
+    if (validator && !validator(parsed)) {
+      console.warn(`Unexpected JSON shape in localStorage key "${key}", using fallback.`);
+      return fallback;
+    }
+
+    if (Array.isArray(fallback) && !Array.isArray(parsed)) {
+      console.warn(`Expected array in localStorage key "${key}", using fallback.`);
+      return fallback;
+    }
+
+    return parsed as T;
+  } catch (err) {
+    console.warn(`Corrupted JSON in localStorage key "${key}", using fallback:`, err);
     return fallback;
   }
 }
 
-export function setStorageJson<T>(key: StorageKey, value: T): void {
+export function setStorageJson<T>(key: StorageKey, value: T): boolean {
+  const storage = getSafeStorage();
+  if (!storage) return false;
+
+  let serialized: string;
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    serialized = JSON.stringify(value);
   } catch (err) {
-    console.warn(`Error setting localStorage key "${key}":`, err);
+    console.warn(`Error serializing JSON for localStorage key "${key}":`, err);
+    return false;
+  }
+
+  try {
+    storage.setItem(key, serialized);
+    return true;
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      console.warn(`localStorage quota exceeded while writing key "${key}".`);
+    } else {
+      console.warn(`Error setting localStorage key "${key}":`, err);
+    }
+    return false;
   }
 }
 
 export function getStorageString(key: StorageKey, fallback = ''): string {
+  const storage = getSafeStorage();
+  if (!storage) return fallback;
+
   try {
-    return localStorage.getItem(key) ?? fallback;
+    return storage.getItem(key) ?? fallback;
   } catch {
     return fallback;
   }
 }
 
-export function setStorageString(key: StorageKey, value: string): void {
+export function setStorageString(key: StorageKey, value: string): boolean {
+  const storage = getSafeStorage();
+  if (!storage) return false;
+
   try {
-    localStorage.setItem(key, value);
+    storage.setItem(key, value);
+    return true;
   } catch (err) {
-    console.warn(`Error setting string for localStorage key "${key}":`, err);
+    if (isQuotaExceededError(err)) {
+      console.warn(`localStorage quota exceeded while writing string key "${key}".`);
+    } else {
+      console.warn(`Error setting string for localStorage key "${key}":`, err);
+    }
+    return false;
+  }
+}
+
+export function removeStorageItem(key: StorageKey): boolean {
+  const storage = getSafeStorage();
+  if (!storage) return false;
+
+  try {
+    storage.removeItem(key);
+    return true;
+  } catch (err) {
+    console.warn(`Error removing localStorage key "${key}":`, err);
+    return false;
   }
 }

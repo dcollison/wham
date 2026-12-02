@@ -1,15 +1,42 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { getStorageString } from './storage';
 
-// Retrieve from Vite environment variables or localStorage overrides
-const getEnvSupabase = () => {
-  const g = typeof globalThis !== 'undefined' ? (globalThis as any) : undefined;
-  const envUrl = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_URL) ||
-    g?.process?.env?.VITE_SUPABASE_URL ||
-    (typeof localStorage !== 'undefined' ? localStorage.getItem('wham_supabase_url') : '') || '';
-  const envKey = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_ANON_KEY) ||
-    g?.process?.env?.VITE_SUPABASE_ANON_KEY ||
-    (typeof localStorage !== 'undefined' ? localStorage.getItem('wham_supabase_key') : '') || '';
-  return { url: envUrl.trim(), key: envKey.trim() };
+function getProcessEnv(name: string): string {
+  try {
+    const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
+    return proc?.env?.[name] ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function isValidHttpUrl(value: string): boolean {
+  if (!value || value.includes('your-project')) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeFileExtension(fileName: string): string {
+  const parts = fileName.split('.');
+  const rawExt = parts.length > 1 ? parts[parts.length - 1] : '';
+  return rawExt.toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+}
+
+// Retrieve from Vite environment variables or localStorage overrides (safe in SSR/private mode)
+const getEnvSupabase = (): { url: string; key: string } => {
+  const envUrl =
+    (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_URL) ||
+    getProcessEnv('VITE_SUPABASE_URL') ||
+    getStorageString('wham_supabase_url', '');
+  const envKey =
+    (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_ANON_KEY) ||
+    getProcessEnv('VITE_SUPABASE_ANON_KEY') ||
+    getStorageString('wham_supabase_key', '');
+  return { url: String(envUrl).trim(), key: String(envKey).trim() };
 };
 
 export const isDemoRequested = (): boolean => {
@@ -23,7 +50,7 @@ export const isDemoRequested = (): boolean => {
       hash === '#demo' ||
       hash.startsWith('#demo&') ||
       hash.includes('demo=true') ||
-      localStorage.getItem('wham_force_demo') === 'true'
+      getStorageString('wham_force_demo') === 'true'
     );
   } catch {
     return false;
@@ -32,25 +59,32 @@ export const isDemoRequested = (): boolean => {
 
 const { url: envUrl, key: envKey } = getEnvSupabase();
 
-export const isSupabaseConfigured = Boolean(
+const hasValidConfig = Boolean(
   !isDemoRequested() &&
-  envUrl &&
-  envKey &&
-  envUrl.startsWith('http') &&
-  !envUrl.includes('your-project')
+  isValidHttpUrl(envUrl) &&
+  envKey.length > 0
 );
 
-export const supabase: SupabaseClient | null = isSupabaseConfigured
-  ? createClient(envUrl, envKey, {
+function initSupabaseClient(): SupabaseClient | null {
+  if (!hasValidConfig) return null;
+  try {
+    return createClient(envUrl, envKey, {
       auth: {
         persistSession: true,
         autoRefreshToken: true
       }
-    })
-  : null;
+    });
+  } catch (err) {
+    console.warn('Failed to initialize Supabase client, falling back to offline mode:', err);
+    return null;
+  }
+}
+
+export const supabase: SupabaseClient | null = initSupabaseClient();
+export const isSupabaseConfigured: boolean = Boolean(supabase);
 
 /**
- * Upload a compressed photo to the Supabase 'boulder-photos' bucket
+ * Upload a compressed photo to the Supabase 'boulder-photos' bucket.
  * Falls back to returning base64 dataUrl in offline/demo mode.
  */
 export async function uploadBoulderPhoto(
@@ -64,7 +98,7 @@ export async function uploadBoulderPhoto(
   }
 
   try {
-    const fileExt = file.name.split('.').pop() || 'jpg';
+    const fileExt = sanitizeFileExtension(file.name);
     const fileName = `${boulderId}-${Date.now()}.${fileExt}`;
     const filePath = `boulders/${fileName}`;
 
@@ -85,15 +119,15 @@ export async function uploadBoulderPhoto(
       .from('boulder-photos')
       .getPublicUrl(filePath);
 
-    return data.publicUrl;
-  } catch (err) {
+    return data?.publicUrl || dataUrlFallback;
+  } catch (err: unknown) {
     console.error('Photo upload exception:', err);
     return dataUrlFallback;
   }
 }
 
 /**
- * Upload a compressed photo of an entire gym area / wall sector
+ * Upload a compressed photo of an entire gym area / wall sector.
  */
 export async function uploadAreaPhoto(
   file: File,
@@ -105,8 +139,7 @@ export async function uploadAreaPhoto(
   }
 
   try {
-    const rawExt = file.name.split('.').pop() || 'jpg';
-    const cleanExt = rawExt.toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+    const cleanExt = sanitizeFileExtension(file.name);
     const fileName = `area-${areaId}-${Date.now()}.${cleanExt}`;
     const filePath = `areas/${fileName}`;
 
@@ -132,27 +165,34 @@ export async function uploadAreaPhoto(
     }
 
     return data.publicUrl;
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('Area photo upload exception:', err);
     throw err instanceof Error ? err : new Error(String(err));
   }
 }
 
 /**
- * Remove photos from Supabase Storage by public URLs or file paths
+ * Remove photos from Supabase Storage by public URLs or file paths.
  */
 export async function deleteStoragePhotos(urlsOrPaths: string[]): Promise<number> {
   if (!supabase || !isSupabaseConfigured || urlsOrPaths.length === 0) return 0;
   try {
     const pathsToDelete: string[] = urlsOrPaths
       .map((item) => {
-        if (!item) return '';
+        if (!item || item.startsWith('data:')) return '';
+        let path = item;
         if (item.includes('/boulder-photos/')) {
-          return item.split('/boulder-photos/')[1];
+          path = item.split('/boulder-photos/')[1] ?? '';
         }
-        return item;
+        // Strip query string or hash fragments if present on public URLs
+        const cleanPath = path.split(/[?#]/)[0];
+        try {
+          return decodeURIComponent(cleanPath);
+        } catch {
+          return cleanPath;
+        }
       })
-      .filter((p) => Boolean(p) && !p.startsWith('data:'));
+      .filter((p) => Boolean(p));
 
     if (pathsToDelete.length === 0) return 0;
 
@@ -165,8 +205,8 @@ export async function deleteStoragePhotos(urlsOrPaths: string[]): Promise<number
       return 0;
     }
     return pathsToDelete.length;
-  } catch (e) {
-    console.error('Exception deleting storage photos:', e);
+  } catch (err: unknown) {
+    console.error('Exception deleting storage photos:', err);
     return 0;
   }
 }
@@ -175,20 +215,23 @@ export async function deleteStoragePhotos(urlsOrPaths: string[]): Promise<number
  * Race a promise against a timeout to prevent stalled network requests
  * from hanging the client or freezing modal saving states.
  */
-export async function withTimeout<T = any>(
-  promiseLike: any,
+export async function withTimeout<T = unknown>(
+  promiseLike: PromiseLike<T> | T,
   timeoutMs = 7000,
   timeoutErrorMsg = 'Network request timed out'
 ): Promise<T> {
-  let timeoutHandle: any;
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
     timeoutHandle = setTimeout(() => {
       reject(new Error(timeoutErrorMsg));
     }, timeoutMs);
   });
-  return Promise.race([
-    Promise.resolve(promiseLike).finally(() => clearTimeout(timeoutHandle)),
-    timeoutPromise
-  ]);
-}
 
+  try {
+    return await Promise.race([Promise.resolve(promiseLike), timeoutPromise]);
+  } finally {
+    if (timeoutHandle !== undefined) {
+      clearTimeout(timeoutHandle);
+    }
+  }
+}
