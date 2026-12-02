@@ -75,7 +75,7 @@ const iconSizeClasses = {
   '2xl': 'w-7 h-7 stroke-[2.5]'
 };
 
-export const ClimberAvatar: React.FC<ClimberAvatarProps> = ({
+const ClimberAvatarComponent: React.FC<ClimberAvatarProps> = ({
   profile,
   name,
   avatarUrl,
@@ -127,6 +127,8 @@ export const ClimberAvatar: React.FC<ClimberAvatarProps> = ({
       <img
         src={rawUrl}
         alt={effectiveName}
+        loading="lazy"
+        decoding="async"
         className={`rounded-full shrink-0 object-cover border ${sizeClasses[size]} ${className}`}
         style={{
           borderColor: effectiveColor,
@@ -150,3 +152,5 @@ export const ClimberAvatar: React.FC<ClimberAvatarProps> = ({
     </div>
   );
 };
+
+export const ClimberAvatar = React.memo(ClimberAvatarComponent);

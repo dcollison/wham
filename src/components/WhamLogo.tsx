@@ -10,7 +10,7 @@ interface WhamLogoProps extends React.SVGProps<SVGSVGElement> {
  * Symmetrical, chiseled vector path with flat terminals and athletic climbing-inspired cuts.
  * Tight viewBox (9 15 46 36) guarantees zero excess dead margin.
  */
-export const WhamLogo: React.FC<WhamLogoProps> = ({
+export const WhamLogo: React.FC<WhamLogoProps> = React.memo(({
   className = 'w-5 h-5',
   color = 'currentColor',
   ...props
@@ -21,7 +21,7 @@ export const WhamLogo: React.FC<WhamLogoProps> = ({
       fill={color}
       xmlns="http://www.w3.org/2000/svg"
       className={className}
-      aria-label="Wham W Logo"
+      aria-label={props['aria-hidden'] ? undefined : 'Wham W Logo'}
       {...props}
     >
       <path
@@ -31,9 +31,9 @@ export const WhamLogo: React.FC<WhamLogoProps> = ({
       />
     </svg>
   );
-};
+});
 
-interface WhamBadgeProps {
+export interface WhamBadgeProps {
   className?: string;
   size?: 'sm' | 'md' | 'lg';
   badgeColor?: string;
@@ -44,7 +44,7 @@ interface WhamBadgeProps {
 /**
  * Squircle app badge container matching the exact proportions of the browser favicon.
  */
-export const WhamBadge: React.FC<WhamBadgeProps> = ({
+export const WhamBadge: React.FC<WhamBadgeProps> = React.memo(({
   className = '',
   size = 'md',
   badgeColor = '#2BB3C7',
@@ -72,7 +72,7 @@ export const WhamBadge: React.FC<WhamBadgeProps> = ({
       />
     </svg>
   );
-};
+});
 
 /**
  * Returns a data URI for an SVG favicon rendered in the specified accent color.

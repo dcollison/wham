@@ -1,7 +1,38 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { WhamBadge } from './WhamLogo';
 import { Lock, Delete, AlertCircle } from 'lucide-react';
-import { STORAGE_KEYS } from '../lib/storage';
+import { STORAGE_KEYS, getStorageString, setStorageString, removeStorageItem } from '../lib/storage';
+
+const PASSCODE_EVENT = 'wham_passcode_status_changed';
+
+/**
+ * Tracks private crew passcode unlock state across tabs and provides unlock/lock callbacks.
+ */
+export function usePasscodeGate() {
+  const [isUnlocked, setIsUnlocked] = useState<boolean>(
+    () => getStorageString(STORAGE_KEYS.PASSCODE_UNLOCKED, '') === 'true'
+  );
+
+  useEffect(() => {
+    const sync = () => setIsUnlocked(getStorageString(STORAGE_KEYS.PASSCODE_UNLOCKED, '') === 'true');
+    window.addEventListener(PASSCODE_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(PASSCODE_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
+
+  const unlock = useCallback(() => setIsUnlocked(true), []);
+
+  const lock = useCallback(() => {
+    removeStorageItem(STORAGE_KEYS.PASSCODE_UNLOCKED);
+    window.dispatchEvent(new Event(PASSCODE_EVENT));
+    setIsUnlocked(false);
+  }, []);
+
+  return { isUnlocked, unlock, lock };
+}
 
 interface PasscodeGateProps {
   onUnlock: () => void;
@@ -20,7 +51,7 @@ export const PasscodeGate: React.FC<PasscodeGateProps> = ({ onUnlock }) => {
     setIsSuccess(true);
     setIsError(false);
     setErrorMessage('');
-    localStorage.setItem(STORAGE_KEYS.PASSCODE_UNLOCKED, 'true');
+    setStorageString(STORAGE_KEYS.PASSCODE_UNLOCKED, 'true');
     window.dispatchEvent(new Event('wham_passcode_status_changed'));
 
     setTimeout(() => {
@@ -94,13 +125,17 @@ export const PasscodeGate: React.FC<PasscodeGateProps> = ({ onUnlock }) => {
   }, [handleInputDigit, handleDelete, handleClear]);
 
   return (
-    <div className="fixed inset-0 z-50 bg-carbon flex flex-col items-center justify-between p-6 select-none overflow-y-auto">
+    <div
+      role="main"
+      aria-label="Private crew access passcode gate"
+      className="fixed inset-0 z-50 bg-carbon flex flex-col items-center justify-between px-6 pt-safe pb-safe select-none overflow-y-auto"
+    >
       {/* Top Header & Branding */}
-      <div className="relative z-10 w-full max-w-xs flex flex-col items-center pt-8 sm:pt-12 text-center">
+      <div className="relative z-10 w-full max-w-xs flex flex-col items-center pt-6 sm:pt-10 text-center">
         <div className="mb-4 transition-transform hover:scale-105 active-press">
           <WhamBadge size="lg" />
         </div>
-        <h1 className="font-extrabold text-2xl tracking-tight text-white">
+        <h1 className="font-mono font-extrabold text-2xl tracking-tight text-white">
           Wham.
         </h1>
         <p className="text-xs font-semibold text-slate-400 tracking-wider uppercase mt-1">
@@ -147,7 +182,7 @@ export const PasscodeGate: React.FC<PasscodeGateProps> = ({ onUnlock }) => {
         </div>
 
         {/* Error / Helper text */}
-        <div className="h-6 flex items-center justify-center">
+        <div className="h-6 flex items-center justify-center" aria-live="polite">
           {errorMessage ? (
             <div className="flex items-center gap-1.5 text-xs font-semibold text-red-400 animate-fadeIn">
               <AlertCircle className="w-3.5 h-3.5 shrink-0" />
