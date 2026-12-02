@@ -1,4 +1,5 @@
 import { Boulder } from '../types';
+import { MS_PER_DAY, parseLocalDateMs } from './domainUtils';
 
 /**
  * Reset status helper functions.
@@ -14,45 +15,33 @@ export interface ResetAgeInfo {
   formattedAge: string;
 }
 
+const EMPTY_RESET_AGE_INFO: ResetAgeInfo = {
+  ageDays: 0,
+  weeksOld: 0,
+  isDueForReset: false,
+  formattedAge: ''
+};
+
+function buildResetAgeInfo(ageDays: number): ResetAgeInfo {
+  const weeksOld = Math.floor(ageDays / 7);
+  return {
+    ageDays,
+    weeksOld,
+    isDueForReset: ageDays >= RESET_THRESHOLD_DAYS,
+    formattedAge: weeksOld >= 1 ? `${weeksOld}w` : `${ageDays}d`
+  };
+}
+
 /**
  * Safely computes the age in days and weeks from a date_added string (YYYY-MM-DD or ISO).
  */
 export function getBoulderAgeInfo(dateAddedStr?: string | null, nowMs: number = Date.now()): ResetAgeInfo {
-  if (!dateAddedStr) {
-    return { ageDays: 0, weeksOld: 0, isDueForReset: false, formattedAge: '' };
+  const addedMs = parseLocalDateMs(dateAddedStr, false);
+  if (Number.isNaN(addedMs)) {
+    return { ...EMPTY_RESET_AGE_INFO };
   }
-
-  // Parse YYYY-MM-DD safely
-  const parts = dateAddedStr.split('T')[0].split('-').map(Number);
-  let addedMs: number;
-  if (parts.length === 3 && !isNaN(parts[0]) && !isNaN(parts[1]) && !isNaN(parts[2])) {
-    addedMs = new Date(parts[0], parts[1] - 1, parts[2]).getTime();
-  } else {
-    addedMs = new Date(dateAddedStr).getTime();
-  }
-
-  if (isNaN(addedMs)) {
-    return { ageDays: 0, weeksOld: 0, isDueForReset: false, formattedAge: '' };
-  }
-
-  const diffMs = Math.max(0, nowMs - addedMs);
-  const ageDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-  const weeksOld = Math.floor(ageDays / 7);
-  const isDueForReset = ageDays >= RESET_THRESHOLD_DAYS;
-
-  let formattedAge = '';
-  if (weeksOld >= 1) {
-    formattedAge = `${weeksOld}w`;
-  } else {
-    formattedAge = `${ageDays}d`;
-  }
-
-  return {
-    ageDays,
-    weeksOld,
-    isDueForReset,
-    formattedAge
-  };
+  const ageDays = Math.floor(Math.max(0, nowMs - addedMs) / MS_PER_DAY);
+  return buildResetAgeInfo(ageDays);
 }
 
 /**
@@ -60,33 +49,47 @@ export function getBoulderAgeInfo(dateAddedStr?: string | null, nowMs: number = 
  * The area age is defined by the oldest active boulder in the current set.
  */
 export function getAreaResetInfo(areaId: string, boulders: Boulder[], nowMs: number = Date.now()): ResetAgeInfo {
-  const activeBoulders = boulders.filter((b) => b.area_id === areaId && !b.is_archived);
-  if (activeBoulders.length === 0) {
-    return { ageDays: 0, weeksOld: 0, isDueForReset: false, formattedAge: '' };
-  }
-
+  let hasActive = false;
   let maxAgeDays = 0;
-  for (const b of activeBoulders) {
-    const info = getBoulderAgeInfo(b.date_added, nowMs);
-    if (info.ageDays > maxAgeDays) {
-      maxAgeDays = info.ageDays;
+
+  for (let i = 0; i < boulders.length; i++) {
+    const b = boulders[i];
+    if (b.area_id !== areaId || b.is_archived) continue;
+    hasActive = true;
+    const addedMs = parseLocalDateMs(b.date_added, false);
+    if (!Number.isNaN(addedMs)) {
+      const ageDays = Math.floor(Math.max(0, nowMs - addedMs) / MS_PER_DAY);
+      if (ageDays > maxAgeDays) maxAgeDays = ageDays;
     }
   }
 
-  const weeksOld = Math.floor(maxAgeDays / 7);
-  const isDueForReset = maxAgeDays >= RESET_THRESHOLD_DAYS;
+  return hasActive ? buildResetAgeInfo(maxAgeDays) : { ...EMPTY_RESET_AGE_INFO };
+}
 
-  let formattedAge = '';
-  if (weeksOld >= 1) {
-    formattedAge = `${weeksOld}w`;
-  } else {
-    formattedAge = `${maxAgeDays}d`;
+/**
+ * Single-pass O(B) batch computation of ResetAgeInfo keyed by area_id for all areas
+ * that have at least one active (non-archived) boulder.
+ */
+export function computeAreaResetInfoMap(
+  boulders: Boulder[],
+  nowMs: number = Date.now()
+): Map<string, ResetAgeInfo> {
+  const maxAgeByArea = new Map<string, number>();
+
+  for (let i = 0; i < boulders.length; i++) {
+    const b = boulders[i];
+    if (b.is_archived) continue;
+    const addedMs = parseLocalDateMs(b.date_added, false);
+    const ageDays = Number.isNaN(addedMs) ? 0 : Math.floor(Math.max(0, nowMs - addedMs) / MS_PER_DAY);
+    const prev = maxAgeByArea.get(b.area_id);
+    if (prev === undefined || ageDays > prev) {
+      maxAgeByArea.set(b.area_id, ageDays);
+    }
   }
 
-  return {
-    ageDays: maxAgeDays,
-    weeksOld,
-    isDueForReset,
-    formattedAge
-  };
+  const result = new Map<string, ResetAgeInfo>();
+  for (const [areaId, maxAgeDays] of maxAgeByArea.entries()) {
+    result.set(areaId, buildResetAgeInfo(maxAgeDays));
+  }
+  return result;
 }

@@ -1,26 +1,21 @@
-import { Boulder, GymArea, Attempt, Profile, AttemptStatus, CompWallStanding, CompWallScorecardItem, HOLD_COLORS } from '../types';
+import { Attempt, Boulder, GymArea, HOLD_COLORS, Profile } from '../types';
+import { MS_PER_DAY, getCompNumber, indexById, parseLocalDateMs } from './domainUtils';
+import {
+  WINTER_SERIES_POINTS_CONFIG,
+  WinterSeriesOverallStanding,
+  computeWinterRoundScorecard,
+  computeWinterRoundStandings,
+  computeWinterSeriesOverallStandingsFromRounds,
+  getWinterProblemPoints
+} from './winterSeriesScoring';
 
-/**
- * Big Rock Winter Boulder Series 2026/27 Scoring (3 / 2 / 1 / 0 — with Zones):
- * - Flash (1st try top, status === 'flashed'): 3 points
- * - Top (2+ tries top, status === 'sent'): 2 points
- * - Zone (zone reached without top, status === 'attempted'): 1 point
- * - Unattempted / no zone or top: 0 points
- */
-export const WINTER_SERIES_POINTS_CONFIG = {
-  flash: 3,
-  top: 2,
-  zone: 1,
-  none: 0
+export {
+  WINTER_SERIES_POINTS_CONFIG,
+  computeWinterRoundScorecard,
+  computeWinterRoundStandings,
+  getWinterProblemPoints
 };
-
-export function getWinterProblemPoints(status?: AttemptStatus | null): number {
-  if (!status) return 0;
-  if (status === 'flashed') return WINTER_SERIES_POINTS_CONFIG.flash;
-  if (status === 'sent') return WINTER_SERIES_POINTS_CONFIG.top;
-  if (status === 'attempted') return WINTER_SERIES_POINTS_CONFIG.zone;
-  return 0;
-}
+export type { WinterSeriesOverallStanding };
 
 export const WINTER_SERIES_FORM_URL =
   'https://forms.cloud.microsoft/pages/responsepage.aspx?id=jc7DhGPfuUG56XXC1_s5htRFwAzcQYhNm5hG2bwZBlFUNjJMVDZKWEY1QkE3TFNSWlVJN1BVRFBJWS4u&origin=QRCode&qrcodeorigin=presentation&route=shorturl';
@@ -118,6 +113,10 @@ export const WINTER_SERIES_ROUNDS: WinterSeriesRound[] = [
 
 export const WINTER_SERIES_AREA_IDS = new Set(WINTER_SERIES_ROUNDS.map((r) => r.areaId));
 
+const WINTER_SERIES_ROUND_BY_AREA_ID: ReadonlyMap<string, WinterSeriesRound> = new Map(
+  WINTER_SERIES_ROUNDS.map((r) => [r.areaId, r])
+);
+
 export function isWinterSeriesAreaId(areaId?: string | null): boolean {
   return Boolean(areaId && WINTER_SERIES_AREA_IDS.has(areaId));
 }
@@ -140,26 +139,16 @@ export function isWinterSeriesBoulder(
   return isWinterSeriesBoulderId(boulder.id) || isWinterSeriesAreaId(boulder.area_id);
 }
 
-function parseLocalStartOfDay(dateStr: string): Date {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  return new Date(y, (m || 1) - 1, d || 1, 0, 0, 0, 0);
-}
-
-function parseLocalEndOfDay(dateStr: string): Date {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  return new Date(y, (m || 1) - 1, d || 1, 23, 59, 59, 999);
-}
-
 export function getWinterRoundStatus(
   round: WinterSeriesRound,
   now: Date = new Date()
 ): WinterSeriesRoundWithStatus {
-  const start = parseLocalStartOfDay(round.startDate);
-  const end = parseLocalEndOfDay(round.endDate);
+  const startMs = parseLocalDateMs(round.startDate, false);
+  const endMs = parseLocalDateMs(round.endDate, true);
   const nowMs = now.getTime();
 
-  if (nowMs >= start.getTime() && nowMs <= end.getTime()) {
-    const diffDays = Math.max(0, Math.ceil((end.getTime() - nowMs) / (1000 * 60 * 60 * 24)));
+  if (nowMs >= startMs && nowMs <= endMs) {
+    const diffDays = Math.max(0, Math.ceil((endMs - nowMs) / MS_PER_DAY));
     return {
       ...round,
       status: 'active',
@@ -168,7 +157,7 @@ export function getWinterRoundStatus(
     };
   }
 
-  if (nowMs > end.getTime()) {
+  if (nowMs > endMs) {
     return {
       ...round,
       status: 'completed',
@@ -176,7 +165,7 @@ export function getWinterRoundStatus(
     };
   }
 
-  const daysUntilStart = Math.max(1, Math.ceil((start.getTime() - nowMs) / (1000 * 60 * 60 * 24)));
+  const daysUntilStart = Math.max(1, Math.ceil((startMs - nowMs) / MS_PER_DAY));
   return {
     ...round,
     status: 'upcoming',
@@ -189,16 +178,20 @@ export function getWinterRoundsWithStatus(
   attempts: Attempt[] = [],
   now: Date = new Date()
 ): WinterSeriesRoundWithStatus[] {
-  const attemptBoulderIds = new Set(attempts.map((a) => a.boulder_id));
+  const attemptBoulderIds = new Set<string>();
+  for (let i = 0; i < attempts.length; i++) {
+    attemptBoulderIds.add(attempts[i].boulder_id);
+  }
 
   const rounds = WINTER_SERIES_ROUNDS.map((round) => {
     const info = getWinterRoundStatus(round, now);
-    // Also mark available if any attempt has already been logged on this round's boulders
     let hasAttempts = false;
-    for (let i = 1; i <= round.boulderCount; i++) {
-      if (attemptBoulderIds.has(getWinterRoundBoulderId(round.roundNumber, i))) {
-        hasAttempts = true;
-        break;
+    if (!info.isAvailable) {
+      for (let i = 1; i <= round.boulderCount; i++) {
+        if (attemptBoulderIds.has(getWinterRoundBoulderId(round.roundNumber, i))) {
+          hasAttempts = true;
+          break;
+        }
       }
     }
     return {
@@ -224,14 +217,15 @@ export function getActiveWinterRound(
   if (active) return active;
 
   // If between rounds or after series, pick the latest completed round
-  const completed = [...rounds].reverse().find((r) => r.status === 'completed');
-  if (completed) return completed;
+  for (let i = rounds.length - 1; i >= 0; i--) {
+    if (rounds[i].status === 'completed') return rounds[i];
+  }
 
   return rounds[0];
 }
 
 export function isWinterRoundActiveForArea(areaId: string, now: Date = new Date()): boolean {
-  const round = WINTER_SERIES_ROUNDS.find((r) => r.areaId === areaId);
+  const round = WINTER_SERIES_ROUND_BY_AREA_ID.get(areaId);
   if (!round) return true;
   return getWinterRoundStatus(round, now).status === 'active';
 }
@@ -257,7 +251,8 @@ export function buildWinterRoundBoulders(
 
   const items: Boulder[] = [];
   for (let num = 1; num <= round.boulderCount; num++) {
-    const defaultColour = DEFAULT_HOLD_COLOR_CYCLE[(num - 1) % DEFAULT_HOLD_COLOR_CYCLE.length] || 'Yellow';
+    const defaultColour =
+      DEFAULT_HOLD_COLOR_CYCLE[(num - 1) % DEFAULT_HOLD_COLOR_CYCLE.length] || 'Yellow';
     items.push({
       id: getWinterRoundBoulderId(round.roundNumber, num),
       gym_id: round.gymId,
@@ -282,17 +277,19 @@ export function buildWinterSeriesBoulders(now: Date = new Date()): Boulder[] {
 
 export function mergeWinterSeriesAreas(existingAreas: GymArea[]): GymArea[] {
   const winterAreas = buildWinterSeriesAreas();
-  const existingMap = new Map(existingAreas.map((a) => [a.id, a]));
   const result = [...existingAreas];
+  const existingIndexMap = new Map<string, number>();
+  for (let i = 0; i < result.length; i++) {
+    existingIndexMap.set(result[i].id, i);
+  }
 
-  for (const wa of winterAreas) {
-    if (!existingMap.has(wa.id)) {
+  for (let i = 0; i < winterAreas.length; i++) {
+    const wa = winterAreas[i];
+    const idx = existingIndexMap.get(wa.id);
+    if (idx === undefined) {
       result.push(wa);
-    } else {
-      const idx = result.findIndex((a) => a.id === wa.id);
-      if (idx !== -1 && !result[idx].is_comp_wall) {
-        result[idx] = { ...result[idx], is_comp_wall: true };
-      }
+    } else if (!result[idx].is_comp_wall) {
+      result[idx] = { ...result[idx], is_comp_wall: true };
     }
   }
   return result;
@@ -304,25 +301,33 @@ export function mergeWinterSeriesBoulders(
   localFallbackBoulders: Boulder[] = []
 ): Boulder[] {
   const winterBoulders = buildWinterSeriesBoulders(now);
-  const existingMap = new Map(existingBoulders.map((b) => [b.id, b]));
-  const localMap = new Map(localFallbackBoulders.map((b) => [b.id, b]));
+  const existingIds = new Set<string>();
+  const localMap = indexById(localFallbackBoulders);
+
+  // Precompute active flag per Winter Series area once (4 rounds instead of O(B * R))
+  const activeByAreaId = new Map<string, boolean>();
+  for (let i = 0; i < WINTER_SERIES_ROUNDS.length; i++) {
+    const round = WINTER_SERIES_ROUNDS[i];
+    activeByAreaId.set(round.areaId, getWinterRoundStatus(round, now).status === 'active');
+  }
 
   const result = existingBoulders.map((b) => {
-    if (isWinterSeriesAreaId(b.area_id)) {
-      const round = WINTER_SERIES_ROUNDS.find((r) => r.areaId === b.area_id);
-      const isRoundActive = round ? getWinterRoundStatus(round, now).status === 'active' : false;
+    existingIds.add(b.id);
+    const isRoundActive = activeByAreaId.get(b.area_id);
+    if (isRoundActive !== undefined) {
       return {
         ...b,
         is_comp: true,
-        comp_number: b.comp_number ?? Math.round(b.position_order),
+        comp_number: getCompNumber(b),
         is_archived: !isRoundActive
       };
     }
     return b;
   });
 
-  for (const wb of winterBoulders) {
-    if (!existingMap.has(wb.id)) {
+  for (let i = 0; i < winterBoulders.length; i++) {
+    const wb = winterBoulders[i];
+    if (!existingIds.has(wb.id)) {
       const localVersion = localMap.get(wb.id);
       if (localVersion) {
         result.push({
@@ -340,15 +345,15 @@ export function mergeWinterSeriesBoulders(
   return result;
 }
 
-export function getRoundBoulders(
+function buildRoundBoulderListFromScoped(
   round: WinterSeriesRound,
-  boulders: Boulder[],
-  now: Date = new Date()
+  existingForRound: readonly Boulder[],
+  now: Date
 ): Boulder[] {
-  const existingForRound = boulders.filter((b) => b.area_id === round.areaId);
   const byNumber = new Map<number, Boulder>();
-  for (const b of existingForRound) {
-    const num = b.comp_number ?? Math.round(b.position_order);
+  for (let i = 0; i < existingForRound.length; i++) {
+    const b = existingForRound[i];
+    const num = getCompNumber(b);
     if (num >= 1 && num <= round.boulderCount && !byNumber.has(num)) {
       byNumber.set(num, b);
     }
@@ -358,220 +363,18 @@ export function getRoundBoulders(
   return defaults.map((def) => byNumber.get(def.comp_number!) || def);
 }
 
-/**
- * Computes crew standings for a Winter Series round (3 / 2 / 1 / 0 scoring with Zones).
- * Ranked by:
- * 1st: Total Points (DESC)
- * 2nd: Total Tops (DESC)
- * 3rd: Total Flashes (DESC)
- * 4th: Total Zones (DESC)
- * 5th: Fewest Attempts on Tops (ASC)
- */
-export function computeWinterRoundStandings(
-  compBoulders: Boulder[],
-  attempts: Attempt[],
-  climbers: Profile[],
-  includeArchived: boolean = true
-): CompWallStanding[] {
-  const activeBoulders = includeArchived ? compBoulders : compBoulders.filter(b => !b.is_archived);
-  const boulderIds = new Set(activeBoulders.map(b => b.id));
-
-  const compAttempts = attempts.filter(a => boulderIds.has(a.boulder_id));
-
-  const standings: CompWallStanding[] = climbers.map(climber => {
-    const climberAttempts = compAttempts.filter(
-      a => a.user_id === climber.id && getWinterProblemPoints(a.status) > 0
-    );
-    let totalPoints = 0;
-    let topsCount = 0;
-    let flashesCount = 0;
-    let zonesCount = 0;
-    let unattemptedCount = 0;
-    let attemptsOnTops = 0;
-    let highestTopNumber: number | null = null;
-    const completedBoulders: CompWallStanding['completedBoulders'] = [];
-
-    // Deduplicate attempts per boulder by picking highest points, then fewest tries
-    const bestAttemptByBoulder = new Map<string, Attempt>();
-    for (const att of climberAttempts) {
-      const existing = bestAttemptByBoulder.get(att.boulder_id);
-      if (!existing) {
-        bestAttemptByBoulder.set(att.boulder_id, att);
-      } else {
-        const newPts = getWinterProblemPoints(att.status);
-        const oldPts = getWinterProblemPoints(existing.status);
-        if (
-          newPts > oldPts ||
-          (newPts === oldPts && (att.attempt_count || 1) < (existing.attempt_count || 1))
-        ) {
-          bestAttemptByBoulder.set(att.boulder_id, att);
-        }
-      }
+export function getRoundBoulders(
+  round: WinterSeriesRound,
+  boulders: Boulder[],
+  now: Date = new Date()
+): Boulder[] {
+  const existingForRound: Boulder[] = [];
+  for (let i = 0; i < boulders.length; i++) {
+    if (boulders[i].area_id === round.areaId) {
+      existingForRound.push(boulders[i]);
     }
-
-    activeBoulders.forEach(boulder => {
-      const attempt = bestAttemptByBoulder.get(boulder.id);
-      const num = boulder.comp_number ?? Math.round(boulder.position_order);
-
-      if (attempt && getWinterProblemPoints(attempt.status) > 0) {
-        const tries = attempt.attempt_count || 1;
-        const isFlash = attempt.status === 'flashed';
-        const isTop = attempt.status === 'flashed' || attempt.status === 'sent';
-        const isZone = attempt.status === 'attempted';
-        const pts = getWinterProblemPoints(attempt.status);
-
-        totalPoints += pts;
-        if (isFlash) {
-          flashesCount += 1;
-          topsCount += 1;
-          attemptsOnTops += 1;
-        } else if (attempt.status === 'sent') {
-          topsCount += 1;
-          attemptsOnTops += Math.max(2, tries);
-        } else if (isZone) {
-          zonesCount += 1;
-        }
-
-        if (isTop && (highestTopNumber === null || num > highestTopNumber)) {
-          highestTopNumber = num;
-        }
-
-        completedBoulders.push({
-          boulderId: boulder.id,
-          compNumber: num,
-          points: pts,
-          status: attempt.status,
-          isFlash,
-          isTop,
-          isZone,
-          attempts: tries
-        });
-      } else {
-        unattemptedCount += 1;
-      }
-    });
-
-    // Untried boulders can still yield up to 3 pts (Flash); Zone-only boulders (1 pt) can be topped for 2 pts (+1 pt gain)
-    const pointsUpForGrabs =
-      unattemptedCount * WINTER_SERIES_POINTS_CONFIG.flash +
-      zonesCount * (WINTER_SERIES_POINTS_CONFIG.top - WINTER_SERIES_POINTS_CONFIG.zone);
-    const maxPossiblePoints = totalPoints + pointsUpForGrabs;
-    const bouldersLeftToScore = unattemptedCount + zonesCount;
-
-    return {
-      climber,
-      rank: 1,
-      totalPoints,
-      topsCount,
-      flashesCount,
-      zonesCount,
-      unattemptedCount,
-      pointsUpForGrabs,
-      maxPossiblePoints,
-      bouldersLeftToScore,
-      attemptsOnTops,
-      highestTopNumber,
-      completedBoulders
-    };
-  });
-
-  // Sort: 1st Points -> 2nd Tops -> 3rd Flashes -> 4th Zones -> 5th Fewest Attempts on Tops
-  standings.sort((a, b) => {
-    if (b.totalPoints !== a.totalPoints) return b.totalPoints - a.totalPoints;
-    if (b.topsCount !== a.topsCount) return b.topsCount - a.topsCount;
-    if (b.flashesCount !== a.flashesCount) return b.flashesCount - a.flashesCount;
-    if (b.zonesCount !== a.zonesCount) return b.zonesCount - a.zonesCount;
-    return a.attemptsOnTops - b.attemptsOnTops;
-  });
-
-  // Assign ranks
-  let currentRank = 1;
-  for (let i = 0; i < standings.length; i++) {
-    if (i > 0) {
-      const prev = standings[i - 1];
-      const curr = standings[i];
-      const isTied =
-        prev.totalPoints === curr.totalPoints &&
-        prev.topsCount === curr.topsCount &&
-        prev.flashesCount === curr.flashesCount &&
-        prev.zonesCount === curr.zonesCount &&
-        prev.attemptsOnTops === curr.attemptsOnTops;
-
-      if (!isTied) {
-        currentRank = i + 1;
-      }
-    }
-    standings[i].rank = currentRank;
   }
-
-  return standings;
-}
-
-/**
- * Computes full scorecard grid items for Winter Series boulders (#1 through #25).
- */
-export function computeWinterRoundScorecard(
-  compBoulders: Boulder[],
-  attempts: Attempt[],
-  includeArchived: boolean = true
-): CompWallScorecardItem[] {
-  const activeBoulders = (includeArchived ? [...compBoulders] : compBoulders.filter(b => !b.is_archived))
-    .sort((a, b) => {
-      const numA = a.comp_number ?? Math.round(a.position_order);
-      const numB = b.comp_number ?? Math.round(b.position_order);
-      return numA - numB;
-    });
-
-  return activeBoulders.map(boulder => {
-    const compNumber = boulder.comp_number ?? Math.round(boulder.position_order);
-    const boulderAttempts = attempts.filter(
-      a => a.boulder_id === boulder.id && getWinterProblemPoints(a.status) > 0
-    );
-    const userAttempts: Record<string, { status: AttemptStatus; attemptCount: number; points: number }> = {};
-
-    boulderAttempts.forEach(att => {
-      const pts = getWinterProblemPoints(att.status);
-      const existing = userAttempts[att.user_id];
-      if (
-        !existing ||
-        pts > existing.points ||
-        (pts === existing.points && (att.attempt_count || 1) < (existing.attemptCount || 1))
-      ) {
-        userAttempts[att.user_id] = {
-          status: att.status,
-          attemptCount: att.attempt_count,
-          points: pts
-        };
-      }
-    });
-
-    return {
-      boulder,
-      compNumber,
-      userAttempts
-    };
-  });
-}
-
-export interface WinterSeriesOverallStanding {
-  climber: Profile;
-  rank: number;
-  totalPoints: number;
-  topsCount: number;
-  flashesCount: number;
-  zonesCount: number;
-  unattemptedCount: number;
-  pointsUpForGrabs: number;
-  maxPossiblePoints: number;
-  bouldersLeftToScore: number;
-  roundScores: Record<number, {
-    points: number;
-    flashes: number;
-    tops: number;
-    zones: number;
-    untried: number;
-    pointsUpForGrabs: number;
-  }>;
+  return buildRoundBoulderListFromScoped(round, existingForRound, now);
 }
 
 export function computeWinterSeriesOverallStandings(
@@ -580,99 +383,27 @@ export function computeWinterSeriesOverallStandings(
   climbers: Profile[],
   now: Date = new Date()
 ): WinterSeriesOverallStanding[] {
-  const rounds = getWinterRoundsWithStatus(attempts, now);
-  const availableRounds = rounds.filter((r) => r.isAvailable);
+  const roundsWithStatus = getWinterRoundsWithStatus(attempts, now);
 
-  const standingsByRound = new Map<number, ReturnType<typeof computeWinterRoundStandings>>();
-  for (const round of WINTER_SERIES_ROUNDS) {
-    const roundBoulders = getRoundBoulders(round, boulders, now);
-    standingsByRound.set(
-      round.roundNumber,
-      computeWinterRoundStandings(roundBoulders, attempts, climbers, true)
-    );
+  // Single O(B) pass: bucket existing Winter Series boulders by area_id
+  const bouldersByArea = new Map<string, Boulder[]>();
+  for (let i = 0; i < boulders.length; i++) {
+    const b = boulders[i];
+    if (!WINTER_SERIES_AREA_IDS.has(b.area_id)) continue;
+    const bucket = bouldersByArea.get(b.area_id);
+    if (bucket) {
+      bucket.push(b);
+    } else {
+      bouldersByArea.set(b.area_id, [b]);
+    }
   }
 
-  const overall: WinterSeriesOverallStanding[] = climbers.map((climber) => {
-    let totalPoints = 0;
-    let topsCount = 0;
-    let flashesCount = 0;
-    let zonesCount = 0;
-    let unattemptedCount = 0;
-    let pointsUpForGrabs = 0;
-    let bouldersLeftToScore = 0;
+  const roundInputs = roundsWithStatus.map((round) => ({
+    roundNumber: round.roundNumber,
+    boulderCount: round.boulderCount,
+    isAvailable: round.isAvailable,
+    boulders: buildRoundBoulderListFromScoped(round, bouldersByArea.get(round.areaId) ?? [], now)
+  }));
 
-    const roundScores: WinterSeriesOverallStanding['roundScores'] = {};
-
-    for (const round of WINTER_SERIES_ROUNDS) {
-      const rStandings = standingsByRound.get(round.roundNumber) || [];
-      const cs = rStandings.find((s) => s.climber.id === climber.id);
-      const pts = cs?.totalPoints || 0;
-      const flashes = cs?.flashesCount || 0;
-      const tops = cs?.topsCount || 0;
-      const zones = cs?.zonesCount || 0;
-      const untried = cs?.unattemptedCount ?? round.boulderCount;
-      const upForGrabs =
-        cs?.pointsUpForGrabs ?? round.boulderCount * WINTER_SERIES_POINTS_CONFIG.flash;
-
-      roundScores[round.roundNumber] = {
-        points: pts,
-        flashes,
-        tops,
-        zones,
-        untried,
-        pointsUpForGrabs: upForGrabs
-      };
-
-      const isRoundActiveOrPast = availableRounds.some((ar) => ar.roundNumber === round.roundNumber);
-      if (isRoundActiveOrPast) {
-        totalPoints += pts;
-        topsCount += tops;
-        flashesCount += flashes;
-        zonesCount += zones;
-        unattemptedCount += untried;
-        pointsUpForGrabs += upForGrabs;
-        bouldersLeftToScore += untried + zones;
-      }
-    }
-
-    return {
-      climber,
-      rank: 1,
-      totalPoints,
-      topsCount,
-      flashesCount,
-      zonesCount,
-      unattemptedCount,
-      pointsUpForGrabs,
-      maxPossiblePoints: totalPoints + pointsUpForGrabs,
-      bouldersLeftToScore,
-      roundScores
-    };
-  });
-
-  overall.sort((a, b) => {
-    if (b.totalPoints !== a.totalPoints) return b.totalPoints - a.totalPoints;
-    if (b.topsCount !== a.topsCount) return b.topsCount - a.topsCount;
-    if (b.flashesCount !== a.flashesCount) return b.flashesCount - a.flashesCount;
-    return b.zonesCount - a.zonesCount;
-  });
-
-  let currentRank = 1;
-  for (let i = 0; i < overall.length; i++) {
-    if (i > 0) {
-      const prev = overall[i - 1];
-      const curr = overall[i];
-      const isTied =
-        prev.totalPoints === curr.totalPoints &&
-        prev.topsCount === curr.topsCount &&
-        prev.flashesCount === curr.flashesCount &&
-        prev.zonesCount === curr.zonesCount;
-      if (!isTied) {
-        currentRank = i + 1;
-      }
-    }
-    overall[i].rank = currentRank;
-  }
-
-  return overall;
+  return computeWinterSeriesOverallStandingsFromRounds(roundInputs, attempts, climbers);
 }

@@ -1,4 +1,13 @@
 import { Boulder, Attempt, Profile, AttemptStatus, CompWallStanding, CompWallScorecardItem } from '../types';
+import {
+  areCompStandingsTiedBase,
+  assignCompetitionRanks,
+  compareCompStandingsBase,
+  getCompNumber,
+  isEffectiveFlash,
+  isSendStatus,
+  isUntriedStatus
+} from './domainUtils';
 
 /**
  * Standard UK / Festival Climbing Comp Scoring (10 / 7 / 4 — no zones):
@@ -17,7 +26,7 @@ export const COMP_POINTS_CONFIG = {
  * Calculate the points awarded for a standard comp wall climb attempt (no zones).
  */
 export function getCompProblemPoints(status?: AttemptStatus | null, attemptCount: number = 0): number {
-  if (!status || status === 'attempted' || (status as string) === 'untried') return 0;
+  if (isUntriedStatus(status) || status === 'attempted') return 0;
   if (status === 'flashed' || attemptCount <= 1) return COMP_POINTS_CONFIG.flash;
   if (attemptCount === 2) return COMP_POINTS_CONFIG.secondTry;
   return COMP_POINTS_CONFIG.multiTry;
@@ -37,16 +46,41 @@ export function computeCompWallStandings(
   climbers: Profile[],
   includeArchived: boolean = false
 ): CompWallStanding[] {
-  const activeBoulders = includeArchived ? compBoulders : compBoulders.filter(b => !b.is_archived);
-  const boulderIds = new Set(activeBoulders.map(b => b.id));
+  const activeBoulders = includeArchived ? compBoulders : compBoulders.filter((b) => !b.is_archived);
+  const boulderIds = new Set<string>();
+  for (let i = 0; i < activeBoulders.length; i++) {
+    boulderIds.add(activeBoulders[i].id);
+  }
 
-  // Filter attempts relevant to these comp boulders
-  const compAttempts = attempts.filter(a => boulderIds.has(a.boulder_id));
+  // Single O(A) pass: deduplicate best attempt per (userId, boulderId)
+  const bestByUser = new Map<string, Map<string, Attempt>>();
+  for (let i = 0; i < attempts.length; i++) {
+    const att = attempts[i];
+    if (!boulderIds.has(att.boulder_id) || isUntriedStatus(att.status)) continue;
 
-  const standings: CompWallStanding[] = climbers.map(climber => {
-    const climberAttempts = compAttempts.filter(
-      a => a.user_id === climber.id && (a.status as string) !== 'untried'
-    );
+    let userMap = bestByUser.get(att.user_id);
+    if (!userMap) {
+      userMap = new Map<string, Attempt>();
+      bestByUser.set(att.user_id, userMap);
+    }
+
+    const existing = userMap.get(att.boulder_id);
+    if (!existing) {
+      userMap.set(att.boulder_id, att);
+    } else {
+      const newPts = getCompProblemPoints(att.status, att.attempt_count);
+      const oldPts = getCompProblemPoints(existing.status, existing.attempt_count);
+      if (
+        newPts > oldPts ||
+        (newPts === oldPts && (att.attempt_count || 1) < (existing.attempt_count || 1))
+      ) {
+        userMap.set(att.boulder_id, att);
+      }
+    }
+  }
+
+  const standings: CompWallStanding[] = climbers.map((climber) => {
+    const bestAttemptByBoulder = bestByUser.get(climber.id);
     let totalPoints = 0;
     let topsCount = 0;
     let flashesCount = 0;
@@ -57,31 +91,14 @@ export function computeCompWallStandings(
     let highestTopNumber: number | null = null;
     const completedBoulders: CompWallStanding['completedBoulders'] = [];
 
-    // Deduplicate attempts per boulder by picking highest points, then fewest tries
-    const bestAttemptByBoulder = new Map<string, Attempt>();
-    for (const att of climberAttempts) {
-      const existing = bestAttemptByBoulder.get(att.boulder_id);
-      if (!existing) {
-        bestAttemptByBoulder.set(att.boulder_id, att);
-      } else {
-        const newPts = getCompProblemPoints(att.status, att.attempt_count);
-        const oldPts = getCompProblemPoints(existing.status, existing.attempt_count);
-        if (
-          newPts > oldPts ||
-          (newPts === oldPts && (att.attempt_count || 1) < (existing.attempt_count || 1))
-        ) {
-          bestAttemptByBoulder.set(att.boulder_id, att);
-        }
-      }
-    }
+    for (let i = 0; i < activeBoulders.length; i++) {
+      const boulder = activeBoulders[i];
+      const attempt = bestAttemptByBoulder?.get(boulder.id);
+      const num = getCompNumber(boulder);
 
-    activeBoulders.forEach(boulder => {
-      const attempt = bestAttemptByBoulder.get(boulder.id);
-      const num = boulder.comp_number ?? Math.round(boulder.position_order);
-
-      if (attempt && (attempt.status === 'sent' || attempt.status === 'flashed')) {
+      if (attempt && isSendStatus(attempt.status)) {
         const tries = attempt.attempt_count || 1;
-        const isFlash = attempt.status === 'flashed' || tries === 1;
+        const isFlash = isEffectiveFlash(attempt.status, tries);
         const pts = getCompProblemPoints(attempt.status, tries);
 
         totalPoints += pts;
@@ -108,7 +125,7 @@ export function computeCompWallStandings(
       } else {
         unattemptedCount += 1;
       }
-    });
+    }
 
     const pointsUpForGrabs =
       unattemptedCount * COMP_POINTS_CONFIG.flash +
@@ -133,79 +150,61 @@ export function computeCompWallStandings(
     };
   });
 
-  // Sort: 1st Points -> 2nd Tops -> 3rd Flashes -> 4th Fewest Attempts on Tops
-  standings.sort((a, b) => {
-    if (b.totalPoints !== a.totalPoints) return b.totalPoints - a.totalPoints;
-    if (b.topsCount !== a.topsCount) return b.topsCount - a.topsCount;
-    if (b.flashesCount !== a.flashesCount) return b.flashesCount - a.flashesCount;
-    return a.attemptsOnTops - b.attemptsOnTops;
-  });
-
-  // Assign ranks
-  let currentRank = 1;
-  for (let i = 0; i < standings.length; i++) {
-    if (i > 0) {
-      const prev = standings[i - 1];
-      const curr = standings[i];
-      const isTied =
-        prev.totalPoints === curr.totalPoints &&
-        prev.topsCount === curr.topsCount &&
-        prev.flashesCount === curr.flashesCount &&
-        prev.attemptsOnTops === curr.attemptsOnTops;
-
-      if (!isTied) {
-        currentRank = i + 1;
-      }
-    }
-    standings[i].rank = currentRank;
-  }
-
+  standings.sort(compareCompStandingsBase);
+  assignCompetitionRanks(standings, areCompStandingsTiedBase);
   return standings;
 }
 
 /**
- * Computes full scorecard grid items for active comp boulders (#1 through #N).
+ * Computes full scorecard grid items for active comp boulders (#1 through #N) in O(A + B log B).
  */
 export function computeCompWallScorecard(
   compBoulders: Boulder[],
   attempts: Attempt[],
   includeArchived: boolean = false
 ): CompWallScorecardItem[] {
-  const activeBoulders = (includeArchived ? [...compBoulders] : compBoulders.filter(b => !b.is_archived))
-    .sort((a, b) => {
-      const numA = a.comp_number ?? Math.round(a.position_order);
-      const numB = b.comp_number ?? Math.round(b.position_order);
-      return numA - numB;
-    });
+  const activeBoulders = (includeArchived ? [...compBoulders] : compBoulders.filter((b) => !b.is_archived))
+    .sort((a, b) => getCompNumber(a) - getCompNumber(b));
 
-  return activeBoulders.map(boulder => {
-    const compNumber = boulder.comp_number ?? Math.round(boulder.position_order);
-    const boulderAttempts = attempts.filter(
-      a => a.boulder_id === boulder.id && (a.status as string) !== 'untried'
-    );
-    const userAttempts: Record<string, { status: AttemptStatus; attemptCount: number; points: number }> = {};
+  const boulderIds = new Set<string>();
+  for (let i = 0; i < activeBoulders.length; i++) {
+    boulderIds.add(activeBoulders[i].id);
+  }
 
-    boulderAttempts.forEach(att => {
-      const pts = getCompProblemPoints(att.status, att.attempt_count);
-      const existing = userAttempts[att.user_id];
-      if (
-        !existing ||
-        pts > existing.points ||
-        (pts === existing.points && (att.attempt_count || 1) < (existing.attemptCount || 1))
-      ) {
-        userAttempts[att.user_id] = {
-          status: att.status,
-          attemptCount: att.attempt_count,
-          points: pts
-        };
-      }
-    });
+  // Single O(A) pass: group best attempt per (boulderId, userId)
+  const attemptsByBoulder = new Map<
+    string,
+    Record<string, { status: AttemptStatus; attemptCount: number; points: number }>
+  >();
 
-    return {
-      boulder,
-      compNumber,
-      userAttempts
-    };
-  });
+  for (let i = 0; i < attempts.length; i++) {
+    const att = attempts[i];
+    if (!boulderIds.has(att.boulder_id) || isUntriedStatus(att.status)) continue;
+
+    let userAttempts = attemptsByBoulder.get(att.boulder_id);
+    if (!userAttempts) {
+      userAttempts = {};
+      attemptsByBoulder.set(att.boulder_id, userAttempts);
+    }
+
+    const pts = getCompProblemPoints(att.status, att.attempt_count);
+    const existing = userAttempts[att.user_id];
+    if (
+      !existing ||
+      pts > existing.points ||
+      (pts === existing.points && (att.attempt_count || 1) < (existing.attemptCount || 1))
+    ) {
+      userAttempts[att.user_id] = {
+        status: att.status,
+        attemptCount: att.attempt_count,
+        points: pts
+      };
+    }
+  }
+
+  return activeBoulders.map((boulder) => ({
+    boulder,
+    compNumber: getCompNumber(boulder),
+    userAttempts: attemptsByBoulder.get(boulder.id) ?? {}
+  }));
 }
-

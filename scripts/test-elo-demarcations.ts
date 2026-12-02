@@ -7,10 +7,39 @@ import {
   computeCrewRatings,
   computeClimberRating,
   getRequiredPyramidDepth,
-  hasPyramidDepthForDemarcation
+  hasPyramidDepthForDemarcation,
+  getAttemptBonus
 } from '../src/lib/ratingEngine';
+import {
+  computeClimberStats,
+  computeGroupStats,
+  computeAccolades,
+  ClimberStatsEntry
+} from '../src/lib/statsEngine';
+import {
+  calcBoulderReviewSummary,
+  computeReviewAnalytics,
+  normalizeRating,
+  normalizeGradeOpinion
+} from '../src/lib/reviews';
+import {
+  RESET_THRESHOLD_DAYS,
+  getBoulderAgeInfo,
+  getAreaResetInfo,
+  computeAreaResetInfoMap
+} from '../src/lib/resetStatus';
+import {
+  getGradeIndex,
+  normalizeGrade,
+  compareGrades,
+  getHarderGrade,
+  isSendStatus,
+  isEffectiveFlash,
+  formatMonthKey,
+  parseMonthKey
+} from '../src/lib/domainUtils';
 import { INITIAL_PROFILES, INITIAL_ATTEMPTS, INITIAL_BOULDERS } from '../src/lib/seedData';
-import { Boulder, Attempt } from '../src/types';
+import { Boulder, Attempt, BoulderReview, getClimberColor } from '../src/types';
 
 function assert(condition: boolean, message: string) {
   if (!condition) {
@@ -620,5 +649,134 @@ const perfElapsedMs = performance.now() - perfStart;
 assert(perfRating.peakElo !== null && perfRating.peakElo > perfRating.elo, 'Perf user should have higher V5 peak than later V4 current');
 assert(perfElapsedMs < 150, `Expected 500-send peak computation < 150ms, took ${perfElapsedMs.toFixed(1)}ms`);
 console.log(`✓ 6H Verified: 500-send historical Peak Elo computed in ${perfElapsedMs.toFixed(2)}ms (peak ${perfRating.peakElo}, current ${perfRating.elo})`);
+
+console.log('--- 7. Testing Rating Engine Edge Cases (Empty, Boundaries, Flash/Send Bonuses, Batch Parity) ---');
+// 7A: Empty inputs & invalid referenceDate
+assert(computeCrewRatings([], [], []).length === 0, 'Empty crew must return empty ratings');
+const singleEmptyCrew = computeCrewRatings([taiyeProfile], [], []);
+assert(singleEmptyCrew.length === 1 && singleEmptyCrew[0].elo === 999 && singleEmptyCrew[0].peakElo === null, 'Single climber with no attempts must return Base Builder floor & null peak');
+const invalidDateRating = computeClimberRating('no-user', [], [], undefined, new Date('not-a-date'));
+assert(Number.isFinite(invalidDateRating.elo) && invalidDateRating.currentLevel.id === 'vb', 'Invalid referenceDate must safely fall back');
+
+// 7B: Flash vs Send attempt bonuses
+assert(getAttemptBonus('flashed', 1) === 40, 'Flash bonus must be +40');
+assert(getAttemptBonus('sent', 1) === 40, '1-try sent bonus must be +40');
+assert(getAttemptBonus('sent', 2) === 20, '2nd-try sent bonus must be +20');
+assert(getAttemptBonus('sent', 3) === 10, '3rd-try sent bonus must be +10');
+assert(getAttemptBonus('sent', 4) === 0, '4th-try sent bonus must be 0');
+
+// 7C: Duplicate attempts on same boulder + ignored projecting ('attempted')
+const dupBoulders = [makeTestBoulder('dup-v4', 'V4', 'Blue')];
+const dupAttempts: Attempt[] = [
+  { id: 'dup-1', user_id: 'dup-u', boulder_id: 'dup-v4', status: 'attempted', attempt_count: 1, logged_at: '2026-10-10T10:00:00Z' },
+  { id: 'dup-2', user_id: 'dup-u', boulder_id: 'dup-v4', status: 'sent', attempt_count: 5, logged_at: '2026-10-10T11:00:00Z' },
+  { id: 'dup-3', user_id: 'dup-u', boulder_id: 'dup-v4', status: 'flashed', attempt_count: 1, logged_at: '2026-10-10T12:00:00Z' }
+];
+const dupRating = computeClimberRating('dup-u', dupAttempts, dupBoulders, undefined, new Date('2026-10-20T12:00:00Z'));
+assert(dupRating.totalSendsInWindow === 1, `Duplicate attempts on same boulder must deduplicate to 1 send, got ${dupRating.totalSendsInWindow}`);
+assert(dupRating.topSends[0].sendElo === 1540 && dupRating.topSends[0].isFlash === true, 'Flash must supersede multi-try sent on duplicate boulder');
+
+// 7D: Exact 60-day boundary inclusion vs exclusion
+const boundaryRef = new Date('2026-10-20T12:00:00.000Z');
+const exact60DaysMs = boundaryRef.getTime() - 60 * 24 * 60 * 60 * 1000;
+const boundaryBoulders = [
+  makeTestBoulder('bnd-in', 'V4', 'Blue'),
+  makeTestBoulder('bnd-out', 'V6', 'Black')
+];
+const boundaryAttempts: Attempt[] = [
+  { id: 'bnd-a1', user_id: 'bnd-u', boulder_id: 'bnd-in', status: 'sent', attempt_count: 4, logged_at: new Date(exact60DaysMs).toISOString() },
+  { id: 'bnd-a2', user_id: 'bnd-u', boulder_id: 'bnd-out', status: 'flashed', attempt_count: 1, logged_at: new Date(exact60DaysMs - 1).toISOString() }
+];
+const boundaryRating = computeClimberRating('bnd-u', boundaryAttempts, boundaryBoulders, undefined, boundaryRef);
+assert(boundaryRating.totalSendsInWindow === 1 && boundaryRating.topSends[0].boulder.id === 'bnd-in', 'Send at exact 60-day boundary must be included and 1ms earlier must be excluded');
+
+// 7E: Batch computeCrewRatings parity with individual computeClimberRating
+const parityRef = new Date('2026-10-22T12:00:00Z');
+const batchRatings = computeCrewRatings(INITIAL_PROFILES, INITIAL_ATTEMPTS, INITIAL_BOULDERS, parityRef);
+for (const br of batchRatings) {
+  const single = computeClimberRating(br.userId, INITIAL_ATTEMPTS, INITIAL_BOULDERS, br.profile, parityRef);
+  assert(
+    br.elo === single.elo && br.peakElo === single.peakElo && br.peakDate === single.peakDate && br.sendsCount === single.sendsCount,
+    `Batch computeCrewRatings mismatch for ${br.userId}`
+  );
+}
+console.log('✓ Rating engine edge cases (empty, bonuses, duplicates, 60d boundary, batch parity) verified');
+
+console.log('--- 8. Testing Stats Engine, Reviews, Reset Status & Domain Utils ---');
+// 8A: domainUtils
+assert(getGradeIndex('VB') === 0 && getGradeIndex('V10+') === 11 && getGradeIndex('unknown') === -1, 'getGradeIndex bounds mismatch');
+assert(normalizeGrade(' v4 ') === 'V4' && normalizeGrade('vb') === 'VB' && normalizeGrade('V99') === null, 'normalizeGrade mismatch');
+assert(compareGrades('V2', 'V5') < 0 && getHarderGrade('V3', 'V5') === 'V5' && getHarderGrade(null, 'V1') === 'V1', 'Grade comparators mismatch');
+assert(isSendStatus('flashed') && isSendStatus('sent') && !isSendStatus('attempted'), 'isSendStatus mismatch');
+assert(isEffectiveFlash('flashed', 2) && isEffectiveFlash('sent', 1) && !isEffectiveFlash('sent', 2) && !isEffectiveFlash('attempted', 1), 'isEffectiveFlash mismatch');
+assert(formatMonthKey(2026, 9) === '2026-09' && parseMonthKey('2026-09')?.month === 9 && parseMonthKey('2026-13') === null, 'Month key helpers mismatch');
+
+// 8B: statsEngine empty + active/archived + group dedup + accolades
+const emptyStats = computeClimberStats('nobody', [], [], []);
+assert(emptyStats.totalSends === 0 && emptyStats.hardestSend === null && emptyStats.averageAttemptsOnSend === '0' && emptyStats.sentActiveCount === 0, 'Empty climber stats mismatch');
+assert(computeAccolades([]).length === 0, 'Empty accolades must return []');
+
+const statsBoulders: Boulder[] = [
+  { ...makeTestBoulder('st-1', 'V4', 'Blue'), is_archived: false },
+  { ...makeTestBoulder('st-2', 'V5', 'Red'), is_archived: true }
+];
+const statsAttempts: Attempt[] = [
+  { id: 'sa-1', user_id: 'u1', boulder_id: 'st-1', status: 'flashed', attempt_count: 1, logged_at: '2026-10-10T10:00:00Z' },
+  { id: 'sa-2', user_id: 'u1', boulder_id: 'st-2', status: 'sent', attempt_count: 4, logged_at: '2026-10-11T10:00:00Z' },
+  { id: 'sa-3', user_id: 'u2', boulder_id: 'st-1', status: 'sent', attempt_count: 2, logged_at: '2026-10-10T11:00:00Z' }
+];
+const activeOnlyStatsBoulders = statsBoulders.filter((b) => !b.is_archived);
+const u1Stats = computeClimberStats('u1', statsAttempts, statsBoulders, activeOnlyStatsBoulders);
+assert(u1Stats.totalSends === 2 && u1Stats.totalFlashes === 1 && u1Stats.flashOfSendsRate === 50, 'u1 sends/flash stats mismatch');
+assert(u1Stats.hardestSend === 'V5' && u1Stats.sentActiveCount === 1 && u1Stats.maxProjectFight === 4, 'u1 hardest/active/fight mismatch');
+assert(u1Stats.distinctColorsCount === 2 && u1Stats.sessionDaysCount === 2 && u1Stats.averageAttemptsOnSend === '2.5', 'u1 colors/sessions/avg mismatch');
+
+const grpStats = computeGroupStats(statsAttempts, statsBoulders, activeOnlyStatsBoulders);
+assert(grpStats.totalSends === 3 && grpStats.uniqueBouldersTopped === 2 && grpStats.sentActiveCount === 1, 'Group stats unique tops/active count mismatch');
+
+const u2Stats = computeClimberStats('u2', statsAttempts, statsBoulders, activeOnlyStatsBoulders);
+const statsEntries: ClimberStatsEntry[] = [
+  { ...u1Stats, profile: INITIAL_PROFILES[0], color: getClimberColor(0) },
+  { ...u2Stats, profile: INITIAL_PROFILES[1], color: getClimberColor(1) }
+];
+const accolades = computeAccolades(statsEntries);
+assert(accolades.length > 0 && accolades.some((a) => a.id === 'apex-crusher' && a.climber.id === INITIAL_PROFILES[0].id), 'Accolades assignment mismatch');
+
+// 8C: reviews empty + legacy aliases + archived spotlight exclusion
+const emptySummary = calcBoulderReviewSummary([]);
+assert(emptySummary.totalReviews === 0 && emptySummary.positivePercentage === null && emptySummary.dominantRating === null, 'Empty review summary mismatch');
+assert(normalizeRating('love') === 'good' && normalizeRating('meh') === 'ok' && normalizeRating('dislike') === 'rough', 'Legacy rating normalization mismatch');
+assert(normalizeGradeOpinion('sandbagged') === 'hard', 'Legacy grade opinion normalization mismatch');
+
+const testReviews: BoulderReview[] = [
+  { id: 'rev-1', boulder_id: 'st-1', user_id: 'u1', rating: 'good', grade_opinion: 'hard', created_at: '2026-10-10T10:00:00Z' },
+  { id: 'rev-2', boulder_id: 'st-2', user_id: 'u1', rating: 'rough', grade_opinion: 'hard', created_at: '2026-10-11T10:00:00Z' }
+];
+const revAnalytics = computeReviewAnalytics(testReviews, statsBoulders, 'u1');
+assert(revAnalytics.totalReviews === 2 && revAnalytics.tendency === 'tough', 'Scoped review analytics mismatch');
+assert(revAnalytics.topCrowdPleasers.length === 1 && revAnalytics.topCrowdPleasers[0].boulder.id === 'st-1', 'Active boulder should appear in spotlight');
+assert(revAnalytics.topRoughBoulders.length === 0, 'Archived boulder st-2 must be excluded from spotlight lists');
+
+// 8D: resetStatus boundary & batch parity
+const nowMs = new Date(2026, 9, 20, 12, 0, 0).getTime();
+const day41 = new Date(2026, 8, 9, 0, 0, 0); // 41 days before Oct 20
+const day42 = new Date(2026, 8, 8, 0, 0, 0); // 42 days before Oct 20
+const fmtLocal = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+assert(getBoulderAgeInfo(null, nowMs).isDueForReset === false && getBoulderAgeInfo(null, nowMs).formattedAge === '', 'Null date_added reset info mismatch');
+assert(getBoulderAgeInfo(fmtLocal(day41), nowMs).isDueForReset === false && getBoulderAgeInfo(fmtLocal(day41), nowMs).ageDays === RESET_THRESHOLD_DAYS - 1, '41-day boulder must not be due');
+assert(getBoulderAgeInfo(fmtLocal(day42), nowMs).isDueForReset === true && getBoulderAgeInfo(fmtLocal(day42), nowMs).weeksOld === 6, '42-day boulder must be due for reset');
+
+const resetBoulders: Boulder[] = [
+  { ...makeTestBoulder('rs-1', 'V3', 'Green'), area_id: 'area-a', date_added: fmtLocal(day41), is_archived: false },
+  { ...makeTestBoulder('rs-2', 'V4', 'Blue'), area_id: 'area-a', date_added: fmtLocal(day42), is_archived: true }, // archived older boulder ignored!
+  { ...makeTestBoulder('rs-3', 'V5', 'Red'), area_id: 'area-b', date_added: fmtLocal(day42), is_archived: false }
+];
+const areaAReset = getAreaResetInfo('area-a', resetBoulders, nowMs);
+const areaBReset = getAreaResetInfo('area-b', resetBoulders, nowMs);
+const resetMap = computeAreaResetInfoMap(resetBoulders, nowMs);
+assert(areaAReset.isDueForReset === false && areaAReset.ageDays === 41, 'Archived boulder must not make area-a due for reset');
+assert(areaBReset.isDueForReset === true && areaBReset.ageDays === 42, 'Active 42d boulder must make area-b due for reset');
+assert(resetMap.get('area-a')?.ageDays === areaAReset.ageDays && resetMap.get('area-b')?.isDueForReset === areaBReset.isDueForReset, 'computeAreaResetInfoMap must match getAreaResetInfo');
+console.log('✓ Stats engine, reviews, resetStatus, and domainUtils edge cases verified');
 
 console.log('✓ All verification tests PASSED cleanly!');
