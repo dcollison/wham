@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Comment, Attempt, Boulder, Profile, Gym, GymArea } from '../../types';
+import { useAuthState } from '../../context/AuthContext';
 import { RecentSendsFeed } from './RecentSendsFeed';
 import { BetaDiscussionView } from '../beta/BetaDiscussionView';
 import { MessageSquare, Zap } from 'lucide-react';
@@ -31,6 +32,8 @@ export const CrewFeedView: React.FC<CrewFeedViewProps> = ({
   onAddComment,
   onDeleteComment
 }) => {
+  const { climbersById } = useAuthState();
+
   // Determine default active sub-tab from hash if present
   const [activeSubTab, setActiveSubTab] = useState<'sends' | 'discussion'>(() => {
     const h = window.location.hash.toLowerCase();
@@ -52,30 +55,42 @@ export const CrewFeedView: React.FC<CrewFeedViewProps> = ({
     return () => window.removeEventListener('hashchange', handleHash);
   }, []);
 
-  // Total sends count for badge
-  const totalSendsCount = attempts.filter(a => a.status === 'sent' || a.status === 'flashed').length;
+  // Total sends count for badge (memoized single pass)
+  const totalSendsCount = useMemo(() => {
+    let count = 0;
+    for (const a of attempts) {
+      if (a.status === 'sent' || a.status === 'flashed') count += 1;
+    }
+    return count;
+  }, [attempts]);
 
-  const activeClimber = climbers.find((c) => c.id === currentUserId);
+  const activeClimber = currentUserId ? climbersById.get(currentUserId) : undefined;
   const activeColor = activeClimber?.accent_color || '#F59E0B';
 
   return (
     <div className="flex flex-col gap-5 animate-in fade-in duration-200">
       {/* Top Segmented Sub-Tab Switcher */}
-      <div className="flex items-center justify-center p-1 rounded-full bg-surface border border-white/[0.08] shadow-xs max-w-sm mx-auto w-full">
+      <div
+        role="tablist"
+        aria-label="Crew feed sections"
+        className="flex items-center justify-center p-1 rounded-full bg-surface border border-white/[0.08] shadow-xs max-w-sm mx-auto w-full"
+      >
         <button
           type="button"
+          role="tab"
+          aria-selected={activeSubTab === 'sends'}
           onClick={() => {
             setActiveSubTab('sends');
             window.location.hash = '#/feed';
           }}
           style={activeSubTab === 'sends' ? { backgroundColor: activeColor, color: '#000000' } : undefined}
-          className={`flex-1 flex items-center justify-center gap-2 py-2 px-4 rounded-full text-xs font-bold transition-all active-press ${
+          className={`flex-1 min-h-[44px] flex items-center justify-center gap-2 py-2 px-4 rounded-full text-xs font-bold transition-colors active-press ${
             activeSubTab === 'sends'
               ? 'shadow-xs font-extrabold'
               : 'text-slate-400 hover:text-white'
           }`}
         >
-          <Zap className="w-3.5 h-3.5" />
+          <Zap className="w-3.5 h-3.5 shrink-0" />
           <span>Sends</span>
           <span
             className={`text-[11px] font-mono tabular-nums ${
@@ -88,18 +103,20 @@ export const CrewFeedView: React.FC<CrewFeedViewProps> = ({
 
         <button
           type="button"
+          role="tab"
+          aria-selected={activeSubTab === 'discussion'}
           onClick={() => {
             setActiveSubTab('discussion');
             window.location.hash = '#/feed/discussion';
           }}
           style={activeSubTab === 'discussion' ? { backgroundColor: activeColor, color: '#000000' } : undefined}
-          className={`flex-1 flex items-center justify-center gap-2 py-2 px-4 rounded-full text-xs font-bold transition-all active-press ${
+          className={`flex-1 min-h-[44px] flex items-center justify-center gap-2 py-2 px-4 rounded-full text-xs font-bold transition-colors active-press ${
             activeSubTab === 'discussion'
               ? 'shadow-xs font-extrabold'
               : 'text-slate-300 hover:text-white'
           }`}
         >
-          <MessageSquare className="w-3.5 h-3.5" />
+          <MessageSquare className="w-3.5 h-3.5 shrink-0" />
           <span>Discussion</span>
           <span
             className={`text-[11px] font-mono tabular-nums ${
