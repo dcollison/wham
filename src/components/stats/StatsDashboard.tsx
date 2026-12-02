@@ -1,28 +1,35 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Boulder,
   Attempt,
-  Profile,
+  Boulder,
+  BoulderReview,
+  CLIMBER_ACCENT_PALETTE,
+  CLIMBER_COLORS,
   Gym,
   GymArea,
-  CLIMBER_COLORS,
-  CLIMBER_ACCENT_PALETTE,
-  getClimberColor,
-  BoulderReview
+  Profile,
+  getClimberColor
 } from '../../types';
-import { useAuth } from '../../context/AuthContext';
-import { useGym } from '../../context/GymContext';
+import { useAuthState } from '../../context/AuthContext';
+import { useGymData, useGymIndexes } from '../../context/GymContext';
+import { indexById } from '../../lib/domainUtils';
 import { STORAGE_KEYS, getStorageJson, setStorageJson } from '../../lib/storage';
 import {
+  computeAccolades,
   computeClimberStats,
-  computeGroupStats,
-  computeAccolades
+  computeGroupStats
 } from '../../lib/statsEngine';
-import { StatsOverview, AreaBreakdownItem } from './StatsOverview';
+import {
+  buildSentBoulderIdSet,
+  computeAreaBreakdown,
+  countSentActiveBoulders,
+  filterStatsBoulders
+} from './selectors';
+import { StatsOverview } from './StatsOverview';
 
 export { CLIMBER_COLORS, CLIMBER_ACCENT_PALETTE, getClimberColor };
 
-interface StatsDashboardProps {
+export interface StatsDashboardProps {
   boulders: Boulder[];
   attempts: Attempt[];
   climbers: Profile[];
@@ -44,7 +51,10 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
   onSelectBoulder,
   reviews: propReviews
 }) => {
-  const { reviews: gymReviews } = useGym();
+  const { reviews: gymReviews, areas: contextAreas } = useGymData();
+  const { areasById: contextAreasById } = useGymIndexes();
+  const { currentUser, climbersById } = useAuthState();
+
   const reviews = propReviews || gymReviews || [];
 
   const [viewMode, setViewMode] = useState<'my' | 'group'>('my');
@@ -53,18 +63,14 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
     currentUserId || climbers[0]?.id || ''
   );
 
-  const { currentUser } = useAuth();
-  const activeUser = climbers.find((c) => c.id === currentUserId) || currentUser;
-  const activeColor = currentUser?.accent_color || activeUser?.accent_color || '#F59E0B';
-
   const [showAccolades, setShowAccolades] = useState<boolean>(() => {
     return getStorageJson(STORAGE_KEYS.SHOW_ACCOLADES, true);
   });
 
-  const handleToggleAccolades = (show: boolean) => {
+  const handleToggleAccolades = useCallback((show: boolean) => {
     setShowAccolades(show);
     setStorageJson(STORAGE_KEYS.SHOW_ACCOLADES, show);
-  };
+  }, []);
 
   useEffect(() => {
     if (currentUserId && !selectedClimberId) {
@@ -72,107 +78,90 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
     }
   }, [currentUserId, selectedClimberId]);
 
-  const areaMap = useMemo(() => new Map(areas.map((a) => [a.id, a])), [areas]);
+  const activeColor = useMemo(() => {
+    const activeUser =
+      (currentUserId ? climbersById.get(currentUserId) : undefined) ||
+      climbers.find((c) => c.id === currentUserId) ||
+      currentUser;
+    return currentUser?.accent_color || activeUser?.accent_color || '#F59E0B';
+  }, [currentUser, currentUserId, climbersById, climbers]);
+
+  // Reuse pre-indexed Wave 2 Map when areas reference matches context; otherwise index once
+  const areaMap = useMemo(
+    () => (areas === contextAreas ? contextAreasById : indexById(areas)),
+    [areas, contextAreas, contextAreasById]
+  );
 
   // Filter boulders by selected gym, strictly excluding ungraded comp wall boulders
-  const filteredBoulders = useMemo(() => {
-    const list = selectedGymId === 'all' ? boulders : boulders.filter((b) => b.gym_id === selectedGymId);
-    return list.filter((b) => !b.is_comp && !areaMap.get(b.area_id)?.is_comp_wall);
-  }, [boulders, selectedGymId, areaMap]);
+  const filteredBoulders = useMemo(
+    () => filterStatsBoulders(boulders, selectedGymId, areaMap),
+    [boulders, selectedGymId, areaMap]
+  );
 
-  const boulderIdSet = useMemo(() => new Set(filteredBoulders.map((b) => b.id)), [filteredBoulders]);
+  const boulderIdSet = useMemo(
+    () => new Set(filteredBoulders.map((b) => b.id)),
+    [filteredBoulders]
+  );
 
-  const filteredAttempts = useMemo(() => {
-    return attempts.filter((a) => boulderIdSet.has(a.boulder_id));
-  }, [attempts, boulderIdSet]);
+  const filteredAttempts = useMemo(
+    () => attempts.filter((a) => boulderIdSet.has(a.boulder_id)),
+    [attempts, boulderIdSet]
+  );
 
-  const activeGymBoulders = useMemo(() => {
-    return filteredBoulders.filter((b) => !b.is_archived);
-  }, [filteredBoulders]);
+  const activeGymBoulders = useMemo(
+    () => filteredBoulders.filter((b) => !b.is_archived),
+    [filteredBoulders]
+  );
 
-  // Climber stats computations
-  const climberStatsList = useMemo(() => {
-    return climbers.map((c, idx) => {
-      const stats = computeClimberStats(c.id, filteredAttempts, filteredBoulders, activeGymBoulders);
-      return {
-        ...stats,
+  // Climber stats computations (single-pass O(A + B) per climber via Wave 1 statsEngine)
+  const climberStatsList = useMemo(
+    () =>
+      climbers.map((c, idx) => ({
+        ...computeClimberStats(c.id, filteredAttempts, filteredBoulders, activeGymBoulders),
         profile: c,
         color: getClimberColor(c, idx)
-      };
-    });
-  }, [climbers, filteredAttempts, filteredBoulders, activeGymBoulders]);
+      })),
+    [climbers, filteredAttempts, filteredBoulders, activeGymBoulders]
+  );
 
-  const groupStats = useMemo(() => {
-    return computeGroupStats(filteredAttempts, filteredBoulders, activeGymBoulders);
-  }, [filteredAttempts, filteredBoulders, activeGymBoulders]);
+  const groupStats = useMemo(
+    () => computeGroupStats(filteredAttempts, filteredBoulders, activeGymBoulders),
+    [filteredAttempts, filteredBoulders, activeGymBoulders]
+  );
+
+  const targetId = selectedClimberId || currentUserId;
 
   const activeStats = useMemo(() => {
     if (viewMode === 'group') return groupStats;
-    const targetId = selectedClimberId || currentUserId;
     const found = climberStatsList.find((c) => c.profile.id === targetId);
     return found || climberStatsList[0] || groupStats;
-  }, [viewMode, selectedClimberId, currentUserId, climberStatsList, groupStats]);
+  }, [viewMode, targetId, climberStatsList, groupStats]);
 
-  const userSentActiveBoulders = useMemo(() => {
-    const targetId = selectedClimberId || currentUserId;
-    return activeGymBoulders.filter((b) => {
-      if (viewMode === 'my') {
-        return filteredAttempts.some(
-          (a) => a.boulder_id === b.id && a.user_id === targetId && (a.status === 'sent' || a.status === 'flashed')
-        );
-      }
-      return filteredAttempts.some(
-        (a) => a.boulder_id === b.id && (a.status === 'sent' || a.status === 'flashed')
-      );
-    });
-  }, [activeGymBoulders, filteredAttempts, viewMode, selectedClimberId, currentUserId]);
+  // Single O(A) pass to build sent boulder set, then O(B) active count & O(B + Areas) breakdown
+  const sentBoulderIds = useMemo(
+    () => buildSentBoulderIdSet(filteredAttempts, viewMode, targetId),
+    [filteredAttempts, viewMode, targetId]
+  );
+
+  const userSentActiveBouldersCount = useMemo(
+    () => countSentActiveBoulders(activeGymBoulders, sentBoulderIds),
+    [activeGymBoulders, sentBoulderIds]
+  );
 
   const completionPct = useMemo(() => {
     if (activeGymBoulders.length === 0) return 0;
-    return Math.round((userSentActiveBoulders.length / activeGymBoulders.length) * 100);
-  }, [userSentActiveBoulders.length, activeGymBoulders.length]);
+    return Math.round((userSentActiveBouldersCount / activeGymBoulders.length) * 100);
+  }, [userSentActiveBouldersCount, activeGymBoulders.length]);
 
-  const accoladesList = useMemo(() => {
-    return computeAccolades(climberStatsList);
-  }, [climberStatsList]);
+  const accoladesList = useMemo(
+    () => computeAccolades(climberStatsList),
+    [climberStatsList]
+  );
 
-  const areaBreakdown = useMemo((): AreaBreakdownItem[] => {
-    const relevantAreas = areas.filter((a) => selectedGymId === 'all' || a.gym_id === selectedGymId);
-    const targetId = selectedClimberId || currentUserId;
-
-    // Group areas by gym name first so sectors from the same gym are together, then sort by sort_order
-    const sortedAreas = [...relevantAreas].sort((a, b) => {
-      if (a.gym_id !== b.gym_id) {
-        const gymA = gyms.find((g) => g.id === a.gym_id)?.name || '';
-        const gymB = gyms.find((g) => g.id === b.gym_id)?.name || '';
-        return gymA.localeCompare(gymB);
-      }
-      return a.sort_order - b.sort_order;
-    });
-
-    return sortedAreas.map((area) => {
-      const areaBoulders = activeGymBoulders.filter((b) => b.area_id === area.id);
-      const gym = gyms.find((g) => g.id === area.gym_id);
-      const sent = areaBoulders.filter((b) => {
-        if (viewMode === 'my') {
-          return filteredAttempts.some(
-            (a) => a.boulder_id === b.id && a.user_id === targetId && (a.status === 'sent' || a.status === 'flashed')
-          );
-        }
-        return filteredAttempts.some(
-          (a) => a.boulder_id === b.id && (a.status === 'sent' || a.status === 'flashed')
-        );
-      });
-      return {
-        area,
-        gym,
-        total: areaBoulders.length,
-        sent: sent.length,
-        remaining: areaBoulders.length - sent.length,
-        pct: areaBoulders.length > 0 ? Math.round((sent.length / areaBoulders.length) * 100) : 0
-      };
-    }).filter((ab) => ab.total > 0);
-  }, [areas, selectedGymId, activeGymBoulders, filteredAttempts, viewMode, currentUserId, selectedClimberId, gyms]);
+  const areaBreakdown = useMemo(
+    () => computeAreaBreakdown(areas, gyms, selectedGymId, activeGymBoulders, sentBoulderIds),
+    [areas, gyms, selectedGymId, activeGymBoulders, sentBoulderIds]
+  );
 
   return (
     <div className="flex flex-col gap-6 pb-20 animate-in fade-in duration-300">
@@ -191,7 +180,7 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
         areaBreakdown={areaBreakdown}
         activeGymBoulders={activeGymBoulders}
         completionPct={completionPct}
-        userSentActiveBouldersCount={userSentActiveBoulders.length}
+        userSentActiveBouldersCount={userSentActiveBouldersCount}
         reviews={reviews}
         onSelectBoulder={onSelectBoulder}
         gyms={gyms}
