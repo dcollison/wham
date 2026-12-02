@@ -1,17 +1,21 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Attempt, Boulder, Profile, Gym, GymArea } from '../../types';
-import { HoldBadge } from '../boulders/HoldBadge';
+import { useAuthState } from '../../context/AuthContext';
+import { useGymIndexes } from '../../context/GymContext';
 import { ClimberAvatar } from '../ClimberAvatar';
-import { isWinterSeriesBoulder } from '../../lib/winterSeries';
+import { SendFeedItemCard, type SendFeedItem } from './SendFeedItemCard';
 import {
   Zap,
   Check,
   Clock,
-  ChevronRight,
   Trophy,
   Calendar,
-  Search
+  Search,
+  ChevronDown,
+  X
 } from 'lucide-react';
+
+const PAGE_SIZE = 25;
 
 interface RecentSendsFeedProps {
   attempts: Attempt[];
@@ -24,165 +28,183 @@ interface RecentSendsFeedProps {
   onQuickLog: (boulder: Boulder, targetUserId?: string) => void;
 }
 
+function formatRelativeTime(dateString: string, nowMs: number): string {
+  const dateMs = Date.parse(dateString);
+  if (Number.isNaN(dateMs)) return 'Recently';
+
+  const diffSec = Math.floor((nowMs - dateMs) / 1000);
+  const diffMin = Math.floor(diffSec / 60);
+  const diffHours = Math.floor(diffMin / 60);
+  const diffDays = Math.floor(diffHours / 24);
+
+  if (diffSec < 60) return 'Just now';
+  if (diffMin < 60) return `${diffMin}m ago`;
+  if (diffHours < 24) return `${diffHours}h ago`;
+  if (diffDays === 1) return 'Yesterday';
+  if (diffDays < 7) return `${diffDays}d ago`;
+  return new Date(dateMs).toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+function getDateGroup(dateString: string, todayStr: string, yesterdayStr: string): string {
+  const date = new Date(dateString);
+  if (Number.isNaN(date.getTime())) return 'Earlier';
+
+  const dateStr = date.toDateString();
+  if (dateStr === todayStr) return 'Today';
+  if (dateStr === yesterdayStr) return 'Yesterday';
+  return date.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+}
+
 export const RecentSendsFeed: React.FC<RecentSendsFeedProps> = ({
   attempts,
-  boulders,
+  boulders: _boulders,
   climbers,
   gyms,
-  areas,
+  areas: _areas,
   currentUserId,
   onSelectBoulder,
   onQuickLog: _onQuickLog
 }) => {
-  // Filter state
+  const { climbersById } = useAuthState();
+  const { bouldersById, areasById } = useGymIndexes();
+
+  // Filter & pagination state
   const [selectedClimberId, setSelectedClimberId] = useState<string>('all');
   const [sendTypeFilter, setSendTypeFilter] = useState<'all' | 'flashes' | 'sends' | 'projects'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [visibleCount, setVisibleCount] = useState<number>(PAGE_SIZE);
 
-  const activeClimber = climbers.find((c) => c.id === currentUserId);
+  // Reset pagination when filters change
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [selectedClimberId, sendTypeFilter, searchQuery]);
+
+  const activeClimber = currentUserId ? climbersById.get(currentUserId) : undefined;
   const activeColor = activeClimber?.accent_color || '#F59E0B';
 
   // Periodic ticker to refresh relative time labels every 30 seconds
-  const [, setTick] = useState<number>(0);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   useEffect(() => {
     const interval = setInterval(() => {
-      setTick((t) => t + 1);
+      setNowMs(Date.now());
     }, 30000);
     return () => clearInterval(interval);
   }, []);
 
-  // Helper relative time formatter
-  const formatRelativeTime = (dateString: string): string => {
-    const date = new Date(dateString);
-    const now = new Date();
-    const diffMs = now.getTime() - date.getTime();
-    if (isNaN(date.getTime())) return 'Recently';
+  // O(1) lookup map for gyms
+  const gymsById = useMemo(() => {
+    const map = new Map<string, Gym>();
+    for (const g of gyms) map.set(g.id, g);
+    return map;
+  }, [gyms]);
 
-    const diffSec = Math.floor(diffMs / 1000);
-    const diffMin = Math.floor(diffSec / 60);
-    const diffHours = Math.floor(diffMin / 60);
-    const diffDays = Math.floor(diffHours / 24);
-
-    if (diffSec < 60) return 'Just now';
-    if (diffMin < 60) return `${diffMin}m ago`;
-    if (diffHours < 24) return `${diffHours}h ago`;
-    if (diffDays === 1) return 'Yesterday';
-    if (diffDays < 7) return `${diffDays}d ago`;
-    return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
-  };
-
-  // Helper date group formatter
-  const getDateGroup = (dateString: string): string => {
-    const date = new Date(dateString);
-    if (isNaN(date.getTime())) return 'Earlier';
-
-    const today = new Date();
-    const yesterday = new Date();
-    yesterday.setDate(yesterday.getDate() - 1);
-
-    if (date.toDateString() === today.toDateString()) return 'Today';
-    if (date.toDateString() === yesterday.toDateString()) return 'Yesterday';
-    return date.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
-  };
-
-  // Process & filter all sends
+  // Process & filter all sends using O(1) index lookups
   const { filteredSends, stats, climberCounts } = useMemo(() => {
-    const boulderMap = new Map(boulders.map((b) => [b.id, b]));
-    const climberMap = new Map(climbers.map((c) => [c.id, c]));
-    const areaMap = new Map(areas.map((a) => [a.id, a]));
-    const gymMap = new Map(gyms.map((g) => [g.id, g]));
-
     const climberSendCounts: Record<string, number> = {};
+    const valid: SendFeedItem[] = [];
+    let totalCrewSends = 0;
+    let totalCrewFlashes = 0;
+
     for (const att of attempts) {
       if (att.status === 'sent' || att.status === 'flashed') {
         climberSendCounts[att.user_id] = (climberSendCounts[att.user_id] || 0) + 1;
       }
-    }
 
-    type SendItem = {
-      attempt: Attempt;
-      boulder: Boulder;
-      climber: Profile | undefined;
-      area: GymArea | null;
-      gym: Gym | null;
-      loggedAt: number;
-    };
-
-    const valid: SendItem[] = [];
-    for (const att of attempts) {
-      const boulder = boulderMap.get(att.boulder_id);
+      const boulder = bouldersById.get(att.boulder_id);
       if (!boulder) continue;
-      const climber = climberMap.get(att.user_id) || att.profile;
-      const area = areaMap.get(boulder.area_id) || null;
-      const gym = boulder.gym_id ? gymMap.get(boulder.gym_id) || null : null;
+
+      if (att.status === 'sent' || att.status === 'flashed') {
+        totalCrewSends += 1;
+        if (att.status === 'flashed') totalCrewFlashes += 1;
+      }
+
+      const climber = climbersById.get(att.user_id) || att.profile;
+      const area = areasById.get(boulder.area_id) || null;
+      const gym = boulder.gym_id ? gymsById.get(boulder.gym_id) || null : null;
+      const parsedTs = att.logged_at ? Date.parse(att.logged_at) : 0;
+
       valid.push({
         attempt: att,
         boulder,
         climber,
         area,
         gym,
-        loggedAt: att.logged_at ? new Date(att.logged_at).getTime() : 0
+        loggedAt: Number.isNaN(parsedTs) ? 0 : parsedTs
       });
     }
 
-    const totalCrewSends = valid.filter((i) => i.attempt.status === 'sent' || i.attempt.status === 'flashed').length;
-    const totalCrewFlashes = valid.filter((i) => i.attempt.status === 'flashed').length;
+    const normalizedQuery = searchQuery.toLowerCase().trim();
+    const filtered = valid.filter((item) => {
+      const status = item.attempt.status;
+      if (sendTypeFilter === 'all' && status !== 'sent' && status !== 'flashed') return false;
+      if (sendTypeFilter === 'flashes' && status !== 'flashed') return false;
+      if (sendTypeFilter === 'sends' && status !== 'sent') return false;
+      if (sendTypeFilter === 'projects' && status !== 'attempted') return false;
 
-    let filtered = valid;
-    if (sendTypeFilter === 'all') {
-      filtered = filtered.filter((i) => i.attempt.status === 'sent' || i.attempt.status === 'flashed');
-    } else if (sendTypeFilter === 'flashes') {
-      filtered = filtered.filter((i) => i.attempt.status === 'flashed');
-    } else if (sendTypeFilter === 'sends') {
-      filtered = filtered.filter((i) => i.attempt.status === 'sent');
-    } else if (sendTypeFilter === 'projects') {
-      filtered = filtered.filter((i) => i.attempt.status === 'attempted');
-    }
+      if (selectedClimberId !== 'all' && item.attempt.user_id !== selectedClimberId) {
+        return false;
+      }
 
-    if (selectedClimberId !== 'all') {
-      filtered = filtered.filter((i) => i.attempt.user_id === selectedClimberId);
-    }
-
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
-      filtered = filtered.filter((i) => {
-        const climberName = i.climber?.display_name?.toLowerCase() || '';
-        const colour = i.boulder.hold_colour.toLowerCase();
-        const grade = i.boulder.grade.toLowerCase();
-        const notes = i.boulder.notes?.toLowerCase() || '';
-        const areaName = i.area?.name?.toLowerCase() || '';
+      if (normalizedQuery) {
+        const climberName = item.climber?.display_name?.toLowerCase() || '';
+        const colour = item.boulder.hold_colour.toLowerCase();
+        const grade = item.boulder.grade.toLowerCase();
+        const notes = item.boulder.notes?.toLowerCase() || '';
+        const areaName = item.area?.name?.toLowerCase() || '';
         return (
-          climberName.includes(q) ||
-          colour.includes(q) ||
-          grade.includes(q) ||
-          notes.includes(q) ||
-          areaName.includes(q)
+          climberName.includes(normalizedQuery) ||
+          colour.includes(normalizedQuery) ||
+          grade.includes(normalizedQuery) ||
+          notes.includes(normalizedQuery) ||
+          areaName.includes(normalizedQuery)
         );
-      });
-    }
+      }
+
+      return true;
+    });
 
     filtered.sort((a, b) => b.loggedAt - a.loggedAt);
 
     return {
       filteredSends: filtered,
-      stats: {
-        totalCrewSends,
-        totalCrewFlashes
-      },
+      stats: { totalCrewSends, totalCrewFlashes },
       climberCounts: climberSendCounts
     };
-  }, [attempts, boulders, climbers, gyms, areas, sendTypeFilter, selectedClimberId, searchQuery]);
+  }, [attempts, bouldersById, areasById, climbersById, gymsById, sendTypeFilter, selectedClimberId, searchQuery]);
 
-  // Group by date string
+  // Paginated visible slice & date grouping
+  const visibleSends = useMemo(
+    () => filteredSends.slice(0, visibleCount),
+    [filteredSends, visibleCount]
+  );
+
+  const remainingCount = Math.max(0, filteredSends.length - visibleSends.length);
+  const nextBatchSize = Math.min(PAGE_SIZE, remainingCount);
+
   const groupedSends = useMemo(() => {
-    const groups: Record<string, typeof filteredSends> = {};
-    filteredSends.forEach((item) => {
-      const label = item.attempt.logged_at ? getDateGroup(item.attempt.logged_at) : 'Earlier';
-      if (!groups[label]) groups[label] = [];
-      groups[label].push(item);
-    });
+    const today = new Date(nowMs);
+    const yesterday = new Date(nowMs);
+    yesterday.setDate(yesterday.getDate() - 1);
+    const todayStr = today.toDateString();
+    const yesterdayStr = yesterday.toDateString();
+
+    const groups: Array<{ label: string; items: SendFeedItem[] }> = [];
+    const groupMap = new Map<string, SendFeedItem[]>();
+
+    for (const item of visibleSends) {
+      const label = item.attempt.logged_at
+        ? getDateGroup(item.attempt.logged_at, todayStr, yesterdayStr)
+        : 'Earlier';
+      let bucket = groupMap.get(label);
+      if (!bucket) {
+        bucket = [];
+        groupMap.set(label, bucket);
+        groups.push({ label, items: bucket });
+      }
+      bucket.push(item);
+    }
     return groups;
-  }, [filteredSends]);
+  }, [visibleSends, nowMs]);
 
   return (
     <div className="flex flex-col gap-4 pb-20 animate-in fade-in duration-300">
@@ -190,11 +212,11 @@ export const RecentSendsFeed: React.FC<RecentSendsFeedProps> = ({
       <div className="flex flex-col gap-3">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <h2 className="text-lg font-bold text-white flex items-center gap-2">
-            <Zap className="w-5 h-5 text-amber-400 fill-amber-400" />
+            <Zap className="w-5 h-5 text-amber-400 fill-amber-400 shrink-0" />
             <span>Recent Sends</span>
           </h2>
 
-          <div className="flex items-center gap-3 text-xs font-semibold tabular-nums">
+          <div className="flex items-center gap-3 text-xs font-mono font-semibold tabular-nums">
             <span className="text-amber-300 flex items-center gap-1">
               <Zap className="w-3.5 h-3.5 fill-amber-400" />
               <span>{stats.totalCrewFlashes} Flashes</span>
@@ -211,7 +233,8 @@ export const RecentSendsFeed: React.FC<RecentSendsFeedProps> = ({
           <button
             type="button"
             onClick={() => setSelectedClimberId('all')}
-            className={`px-3.5 py-1.5 rounded-full text-xs font-bold shrink-0 transition-all active-press ${
+            aria-pressed={selectedClimberId === 'all'}
+            className={`min-h-[44px] px-4 py-2 rounded-full text-xs font-bold shrink-0 transition-colors active-press ${
               selectedClimberId === 'all'
                 ? 'bg-white text-slate-950 shadow-xs'
                 : 'bg-surface hover:bg-surface-elevated text-slate-400 hover:text-white border border-white/[0.08]'
@@ -229,7 +252,8 @@ export const RecentSendsFeed: React.FC<RecentSendsFeedProps> = ({
                 key={c.id}
                 type="button"
                 onClick={() => setSelectedClimberId(c.id)}
-                className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold shrink-0 transition-all active-press border ${
+                aria-pressed={isSelected}
+                className={`min-h-[44px] flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold shrink-0 transition-colors active-press border ${
                   isSelected
                     ? 'bg-surface-elevated text-white border-white/[0.25] shadow-xs'
                     : 'bg-surface hover:bg-surface-elevated text-slate-400 hover:text-slate-200 border-white/[0.08]'
@@ -238,7 +262,11 @@ export const RecentSendsFeed: React.FC<RecentSendsFeedProps> = ({
               >
                 <ClimberAvatar profile={c} size="xs" />
                 <span>{c.display_name}</span>
-                <span className={`font-mono text-[10px] font-bold tabular-nums ${isSelected ? 'text-slate-300' : 'text-slate-400'}`}>
+                <span
+                  className={`font-mono text-[11px] font-bold tabular-nums ${
+                    isSelected ? 'text-slate-200' : 'text-slate-400'
+                  }`}
+                >
                   {climberSendsCount}
                 </span>
               </button>
@@ -252,8 +280,11 @@ export const RecentSendsFeed: React.FC<RecentSendsFeedProps> = ({
             <button
               type="button"
               onClick={() => setSendTypeFilter('all')}
-              className={`px-3 py-1 rounded-full text-xs font-semibold transition-all active-press ${
-                sendTypeFilter === 'all' ? 'bg-surface-elevated text-white shadow-xs' : 'text-slate-400 hover:text-slate-200'
+              aria-pressed={sendTypeFilter === 'all'}
+              className={`min-h-[40px] px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors active-press ${
+                sendTypeFilter === 'all'
+                  ? 'bg-surface-elevated text-white shadow-xs'
+                  : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               All Sends
@@ -261,8 +292,11 @@ export const RecentSendsFeed: React.FC<RecentSendsFeedProps> = ({
             <button
               type="button"
               onClick={() => setSendTypeFilter('flashes')}
-              className={`px-3 py-1 rounded-full text-xs font-semibold flex items-center gap-1 transition-all active-press ${
-                sendTypeFilter === 'flashes' ? 'bg-amber-500/20 text-amber-300 font-bold' : 'text-slate-400 hover:text-slate-200'
+              aria-pressed={sendTypeFilter === 'flashes'}
+              className={`min-h-[40px] px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap flex items-center gap-1 transition-colors active-press ${
+                sendTypeFilter === 'flashes'
+                  ? 'bg-amber-500/20 text-amber-300 font-bold'
+                  : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <Zap className="w-3 h-3 fill-amber-400 text-amber-400" />
@@ -271,8 +305,11 @@ export const RecentSendsFeed: React.FC<RecentSendsFeedProps> = ({
             <button
               type="button"
               onClick={() => setSendTypeFilter('sends')}
-              className={`px-3 py-1 rounded-full text-xs font-semibold flex items-center gap-1 transition-all active-press ${
-                sendTypeFilter === 'sends' ? 'bg-emerald-500/20 text-emerald-300 font-bold' : 'text-slate-400 hover:text-slate-200'
+              aria-pressed={sendTypeFilter === 'sends'}
+              className={`min-h-[40px] px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap flex items-center gap-1 transition-colors active-press ${
+                sendTypeFilter === 'sends'
+                  ? 'bg-emerald-500/20 text-emerald-300 font-bold'
+                  : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <Check className="w-3 h-3 stroke-[2.5] text-emerald-400" />
@@ -281,8 +318,11 @@ export const RecentSendsFeed: React.FC<RecentSendsFeedProps> = ({
             <button
               type="button"
               onClick={() => setSendTypeFilter('projects')}
-              className={`px-3 py-1 rounded-full text-xs font-semibold flex items-center gap-1 transition-all active-press ${
-                sendTypeFilter === 'projects' ? 'bg-sky-500/20 text-sky-300 font-bold' : 'text-slate-400 hover:text-slate-200'
+              aria-pressed={sendTypeFilter === 'projects'}
+              className={`min-h-[40px] px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap flex items-center gap-1 transition-colors active-press ${
+                sendTypeFilter === 'projects'
+                  ? 'bg-sky-500/20 text-sky-300 font-bold'
+                  : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <Clock className="w-3 h-3 text-sky-400 stroke-[2.5]" />
@@ -297,8 +337,19 @@ export const RecentSendsFeed: React.FC<RecentSendsFeedProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search climber, grade, hold..."
-              className="w-full ds-input text-xs rounded-full pl-9 pr-4 py-1.5"
+              aria-label="Search recent sends"
+              className="w-full min-h-[44px] ds-input text-xs rounded-full pl-9 pr-10 py-2"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear search"
+                className="absolute right-1 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-full text-slate-400 hover:text-white transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -312,126 +363,61 @@ export const RecentSendsFeed: React.FC<RecentSendsFeedProps> = ({
           <div>
             <h3 className="text-sm font-bold text-slate-200">No sends found</h3>
             <p className="text-xs text-slate-400 max-w-xs mt-1">
-              No logged climbs match your current filters. Try selecting "All Crew" or clearing your search.
+              No logged climbs match your current filters. Try selecting &ldquo;All Crew&rdquo; or clearing your search.
             </p>
           </div>
         </div>
       ) : (
         <div className="space-y-5">
-          {Object.entries(groupedSends).map(([dateLabel, items]) => (
+          {groupedSends.map(({ label: dateLabel, items }) => (
             <div key={dateLabel} className="space-y-2">
               {/* Date Group Header */}
               <div className="flex items-center gap-2 px-1 pt-1">
-                <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                 <span className="text-xs font-bold text-slate-200 tracking-wide uppercase">
                   {dateLabel}
                 </span>
-                <span className="text-xs text-slate-400 tabular-nums">
-                  {items.length} {items.length === 1 ? 'send' : 'sends'}
+                <span className="text-xs font-mono text-slate-400 tabular-nums">
+                  {items.length} {items.length === 1 ? 'log' : 'logs'}
                 </span>
                 <div className="flex-1 h-px bg-white/[0.06] ml-2" />
               </div>
 
               {/* Condensed Items List */}
               <div className="flex flex-col gap-1.5">
-                {items.map(({ attempt, boulder, climber, area, gym }) => {
-                  if (!boulder) return null;
-
-                  const isFlash = attempt.status === 'flashed';
-                  const isSent = attempt.status === 'sent';
-
-                  return (
-                    <div
-                      key={attempt.id}
-                      onClick={() => onSelectBoulder(boulder)}
-                      className="feed-card-deferred group flex items-center justify-between gap-3 p-2.5 sm:px-3.5 sm:py-2.5 rounded-2xl bg-surface hover:bg-surface-elevated border border-white/[0.07] hover:border-white/[0.14] transition-all cursor-pointer active-press"
-                    >
-                      {/* Left: Climber & Action info */}
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <ClimberAvatar profile={climber} size="xs" showBorderRing />
-                        
-                        <div className="flex flex-col min-w-0">
-                          {/* Row 1: Climber Name + Status Pill */}
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-xs font-bold text-white truncate">
-                              {climber?.display_name || 'Climber'}
-                            </span>
-
-                            {/* Status badge: Short form "F", "S 2", "P 2" or Winter Series "F·3", "T·2", "Z·1" */}
-                            {isFlash ? (
-                              <span
-                                className="inline-flex items-center gap-1 text-[10px] font-black text-slate-950 bg-amber-400 px-2 py-0.5 rounded-full tabular-nums"
-                                title={isWinterSeriesBoulder(boulder) ? 'Flashed (3 pts)' : 'Flashed on 1st try'}
-                              >
-                                <Zap className="w-3 h-3 fill-current" />
-                                <span>{isWinterSeriesBoulder(boulder) ? 'F·3' : 'F'}</span>
-                              </span>
-                            ) : isSent ? (
-                              <span
-                                className="inline-flex items-center gap-1 text-[10px] font-black text-slate-950 bg-emerald-400 px-2 py-0.5 rounded-full tabular-nums"
-                                title={isWinterSeriesBoulder(boulder) ? 'Topped (2 pts)' : `Sent on try ${attempt.attempt_count}`}
-                              >
-                                <Check className="w-3 h-3 stroke-[2.5]" />
-                                <span>{isWinterSeriesBoulder(boulder) ? 'T·2' : `S ${attempt.attempt_count}`}</span>
-                              </span>
-                            ) : (
-                              <span
-                                className="inline-flex items-center gap-1 text-[10px] font-mono tabular-nums font-bold text-sky-300 bg-sky-500/15 border border-sky-500/35 px-2 py-0.5 rounded-full"
-                                title={isWinterSeriesBoulder(boulder) ? 'Zone reached (1 pt)' : `Projecting on try ${attempt.attempt_count}`}
-                              >
-                                <Clock className="w-3 h-3 text-sky-400 stroke-[2.5]" />
-                                <span>{isWinterSeriesBoulder(boulder) ? 'Z·1' : `P ${attempt.attempt_count}`}</span>
-                              </span>
-                            )}
-                          </div>
-
-                          {/* Row 2: Boulder details (position, hold badge, area) */}
-                          <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-1 min-w-0">
-                            <span className="font-mono tabular-nums text-[11px] text-slate-400 font-semibold">
-                              #{boulder.comp_number ?? Math.round(boulder.position_order)}
-                            </span>
-                            <HoldBadge
-                              color={boulder.hold_colour}
-                              grade={boulder.grade}
-                              size="sm"
-                              isComp={boulder.is_comp}
-                              compNumber={boulder.comp_number}
-                            />
-                            <span className="truncate text-slate-300 text-[11px]">
-                              {area?.name || 'Wall'}{gym ? ` • ${gym.name}` : ''}
-                            </span>
-                            {boulder.notes && (
-                              <span className="hidden sm:inline text-[11px] text-slate-400 truncate max-w-xs">
-                                — {boulder.notes}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Right: Photo thumbnail, Timestamp, Chevron */}
-                      <div className="flex items-center gap-2 shrink-0">
-                        {boulder.image_url && (
-                          <div className="w-8 h-8 rounded-md overflow-hidden border border-white/[0.1] bg-carbon shrink-0">
-                            <img
-                              src={boulder.image_url}
-                              alt={`${boulder.hold_colour} ${boulder.grade}`}
-                              className="w-full h-full object-cover"
-                              loading="lazy"
-                            />
-                          </div>
-                        )}
-                        <span className="text-[11px] text-slate-400 tabular-nums">
-                          {formatRelativeTime(attempt.logged_at)}
-                        </span>
-                        <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-white transition-colors" />
-                      </div>
-                    </div>
-                  );
-                })}
+                {items.map((item) => (
+                  <SendFeedItemCard
+                    key={item.attempt.id}
+                    item={item}
+                    relativeTime={formatRelativeTime(item.attempt.logged_at, nowMs)}
+                    onSelectBoulder={onSelectBoulder}
+                  />
+                ))}
               </div>
             </div>
           ))}
+
+          {/* Incremental Pagination ("Load more") */}
+          {remainingCount > 0 && (
+            <div className="flex flex-col items-center gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+                className="w-full sm:w-auto min-h-[44px] px-6 py-2.5 rounded-full bg-surface hover:bg-surface-elevated border border-white/[0.12] hover:border-white/[0.22] text-xs font-bold text-slate-200 hover:text-white flex items-center justify-center gap-2 transition-colors active-press"
+              >
+                <ChevronDown className="w-4 h-4 text-slate-400" />
+                <span>
+                  Load {nextBatchSize} more{' '}
+                  <span className="font-mono tabular-nums text-slate-400">
+                    ({remainingCount} remaining)
+                  </span>
+                </span>
+              </button>
+              <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                Showing {visibleSends.length} of {filteredSends.length}
+              </span>
+            </div>
+          )}
         </div>
       )}
     </div>

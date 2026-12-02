@@ -1,9 +1,19 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Boulder, GymArea } from '../../types';
-import { useGym } from '../../context/GymContext';
+import { useGymData, useGymIndexes, useGymActions } from '../../context/GymContext';
 import { supabase, isSupabaseConfigured } from '../../lib/supabase';
-import { HardDrive, Trash2, Check, AlertCircle, Sparkles, RefreshCw, Eye, Image as ImageIcon, X, Loader2 } from 'lucide-react';
-import { HoldSwatch } from '../boulders/HoldSwatch';
+import { STORAGE_KEYS, getStorageString, setStorageString } from '../../lib/storage';
+import { ModalShell } from '../ui';
+import { ConfirmDialog } from './ConfirmDialog';
+import { StorageQuotaCard, formatStorageBytes } from './StorageQuotaCard';
+import { PhotoAssetsList } from './PhotoAssetsList';
+import { PhotoPruneCard } from './PhotoPruneCard';
+import { Check, AlertCircle, Image as ImageIcon } from 'lucide-react';
+
+// Canvas compression targets ~115 KB per JPEG (wall panoramas target ~250 KB)
+const ESTIMATED_CLIMB_BYTES = 115 * 1024;
+const ESTIMATED_WALL_BYTES = 250 * 1024;
+const SUPABASE_FREE_LIMIT_BYTES = 1024 * 1024 * 1024; // 1 GB
 
 interface PhotoStorageManagerProps {
   boulders: Boulder[];
@@ -16,16 +26,17 @@ export const PhotoStorageManager: React.FC<PhotoStorageManagerProps> = ({
   areas: propAreas,
   activeColor: _activeColor
 }) => {
-  const { areas: contextAreas, pruneArchivedClimbPhotos, removeAreaPhoto } = useGym();
+  const { areas: contextAreas } = useGymData();
+  const { areasById } = useGymIndexes();
+  const { pruneArchivedClimbPhotos, removeAreaPhoto } = useGymActions();
   const areas = propAreas || contextAreas || [];
 
-  const [pruningDays, setPruningDays] = useState<number>(0); // 0 = all archived
+  const [pruningDays, setPruningDays] = useState<number>(0);
   const [isPruning, setIsPruning] = useState<boolean>(false);
   const [removingAreaId, setRemovingAreaId] = useState<string | null>(null);
   const [pruneResult, setPruneResult] = useState<string | null>(null);
   const [errorStatus, setErrorStatus] = useState<string | null>(null);
 
-  // Live storage stats from Supabase Storage bucket
   const [liveBucketStats, setLiveBucketStats] = useState<{
     boulderCount: number;
     areaCount: number;
@@ -33,32 +44,43 @@ export const PhotoStorageManager: React.FC<PhotoStorageManagerProps> = ({
   } | null>(null);
   const [isQueryingBucket, setIsQueryingBucket] = useState<boolean>(false);
 
-  // Lightbox preview for photos in storage
   const [previewPhoto, setPreviewPhoto] = useState<{ title: string; url: string } | null>(null);
+  const [confirmPruneOpen, setConfirmPruneOpen] = useState<boolean>(false);
+  const [pendingRemoveArea, setPendingRemoveArea] = useState<GymArea | null>(null);
 
-  // Auto-prune preference stored locally
-  const [autoPruneEnabled, setAutoPruneEnabled] = useState<boolean>(() => {
-    return localStorage.getItem('wham_auto_prune_photos') === 'true';
-  });
+  const [autoPruneEnabled, setAutoPruneEnabled] = useState<boolean>(
+    () => getStorageString(STORAGE_KEYS.AUTO_PRUNE_PHOTOS, 'false') === 'true'
+  );
 
-  const handleToggleAutoPrune = () => {
-    const nextVal = !autoPruneEnabled;
-    setAutoPruneEnabled(nextVal);
-    localStorage.setItem('wham_auto_prune_photos', String(nextVal));
-  };
+  const handleToggleAutoPrune = useCallback(() => {
+    setAutoPruneEnabled((prev) => {
+      const next = !prev;
+      setStorageString(STORAGE_KEYS.AUTO_PRUNE_PHOTOS, String(next));
+      return next;
+    });
+  }, []);
 
-  // Client-side tracked photos
-  const wallPhotos = areas.filter((a) => Boolean(a.image_url));
-  const climbsWithPhotos = boulders.filter((b) => Boolean(b.image_url));
-  const activeClimbsWithPhotos = climbsWithPhotos.filter((b) => !b.is_archived);
-  const archivedClimbsWithPhotos = climbsWithPhotos.filter((b) => b.is_archived);
+  const { wallPhotos, climbsWithPhotos, activeClimbsWithPhotos, archivedClimbsWithPhotos } = useMemo(() => {
+    const walls = areas.filter((a) => Boolean(a.image_url));
+    const allClimbPhotos: Boulder[] = [];
+    const active: Boulder[] = [];
+    const archived: Boulder[] = [];
 
-  // Canvas compression targets ~115 KB per JPEG (wall panoramas target ~250 KB)
-  const ESTIMATED_CLIMB_BYTES = 115 * 1024;
-  const ESTIMATED_WALL_BYTES = 250 * 1024;
-  const SUPABASE_FREE_LIMIT_BYTES = 1024 * 1024 * 1024; // 1 GB
+    for (const b of boulders) {
+      if (!b.image_url) continue;
+      allClimbPhotos.push(b);
+      if (b.is_archived) archived.push(b);
+      else active.push(b);
+    }
 
-  // Fetch live storage metrics directly from Supabase Storage if configured
+    return {
+      wallPhotos: walls,
+      climbsWithPhotos: allClimbPhotos,
+      activeClimbsWithPhotos: active,
+      archivedClimbsWithPhotos: archived
+    };
+  }, [areas, boulders]);
+
   const fetchLiveStorageStats = useCallback(async () => {
     if (!isSupabaseConfigured || !supabase) return;
     setIsQueryingBucket(true);
@@ -73,20 +95,22 @@ export const PhotoStorageManager: React.FC<PhotoStorageManagerProps> = ({
       let bBytes = 0;
       let aBytes = 0;
 
-      if (bouldersRes.data && Array.isArray(bouldersRes.data)) {
+      if (Array.isArray(bouldersRes.data)) {
         for (const file of bouldersRes.data) {
           if (file.name && !file.name.startsWith('.')) {
-            bCount++;
-            bBytes += (file.metadata as any)?.size || ESTIMATED_CLIMB_BYTES;
+            bCount += 1;
+            const size = (file.metadata as { size?: number } | null)?.size;
+            bBytes += typeof size === 'number' && size > 0 ? size : ESTIMATED_CLIMB_BYTES;
           }
         }
       }
 
-      if (areasRes.data && Array.isArray(areasRes.data)) {
+      if (Array.isArray(areasRes.data)) {
         for (const file of areasRes.data) {
           if (file.name && !file.name.startsWith('.')) {
-            aCount++;
-            aBytes += (file.metadata as any)?.size || ESTIMATED_WALL_BYTES;
+            aCount += 1;
+            const size = (file.metadata as { size?: number } | null)?.size;
+            aBytes += typeof size === 'number' && size > 0 ? size : ESTIMATED_WALL_BYTES;
           }
         }
       }
@@ -107,81 +131,66 @@ export const PhotoStorageManager: React.FC<PhotoStorageManagerProps> = ({
     fetchLiveStorageStats();
   }, [fetchLiveStorageStats, boulders.length, areas.length]);
 
-  // Combined metrics
-  const totalWallPhotosCount = liveBucketStats !== null
-    ? Math.max(liveBucketStats.areaCount, wallPhotos.length)
-    : wallPhotos.length;
+  const totalWallPhotosCount =
+    liveBucketStats !== null
+      ? Math.max(liveBucketStats.areaCount, wallPhotos.length)
+      : wallPhotos.length;
 
-  const totalClimbPhotosCount = liveBucketStats !== null
-    ? Math.max(liveBucketStats.boulderCount, climbsWithPhotos.length)
-    : climbsWithPhotos.length;
+  const totalClimbPhotosCount =
+    liveBucketStats !== null
+      ? Math.max(liveBucketStats.boulderCount, climbsWithPhotos.length)
+      : climbsWithPhotos.length;
 
   const totalPhotosCount = totalWallPhotosCount + totalClimbPhotosCount;
 
-  const totalUsedBytes = liveBucketStats !== null && liveBucketStats.totalBytes > 0
-    ? liveBucketStats.totalBytes
-    : (wallPhotos.length * ESTIMATED_WALL_BYTES) + (climbsWithPhotos.length * ESTIMATED_CLIMB_BYTES);
+  const totalUsedBytes =
+    liveBucketStats !== null && liveBucketStats.totalBytes > 0
+      ? liveBucketStats.totalBytes
+      : wallPhotos.length * ESTIMATED_WALL_BYTES + climbsWithPhotos.length * ESTIMATED_CLIMB_BYTES;
 
   const archivedUsedBytes = archivedClimbsWithPhotos.length * ESTIMATED_CLIMB_BYTES;
   const percentUsed = Math.min((totalUsedBytes / SUPABASE_FREE_LIMIT_BYTES) * 100, 100);
 
-  const formatBytes = (bytes: number): string => {
-    if (bytes === 0) return '0 KB';
-    const kb = bytes / 1024;
-    if (kb < 1024) return `${Math.round(kb)} KB`;
-    const mb = kb / 1024;
-    return `${mb.toFixed(1)} MB`;
-  };
-
-  // Filter archived climbs matching pruning criteria
-  const matchingArchivedPhotos = archivedClimbsWithPhotos.filter((b) => {
-    if (pruningDays === 0) return true;
-    const addedMs = new Date(b.date_added).getTime();
-    if (isNaN(addedMs)) return true;
+  const matchingArchivedPhotos = useMemo(() => {
+    if (pruningDays === 0) return archivedClimbsWithPhotos;
     const cutoff = Date.now() - pruningDays * 24 * 60 * 60 * 1000;
-    return addedMs < cutoff;
-  });
+    return archivedClimbsWithPhotos.filter((b) => {
+      const addedMs = Date.parse(b.date_added);
+      return Number.isNaN(addedMs) || addedMs < cutoff;
+    });
+  }, [archivedClimbsWithPhotos, pruningDays]);
 
-  const handlePrune = async () => {
+  const handleConfirmPrune = async () => {
     if (matchingArchivedPhotos.length === 0) return;
-
-    const confirmMsg =
-      pruningDays === 0
-        ? `Remove photos from all ${matchingArchivedPhotos.length} archived climbs?\n\nThis will free ~${formatBytes(
-            matchingArchivedPhotos.length * ESTIMATED_CLIMB_BYTES
-          )} of Supabase storage.\n\nAll climb grades, ticklists, attempts, and beta notes will remain preserved!`
-        : `Remove photos from ${matchingArchivedPhotos.length} climbs archived >${pruningDays} days ago?\n\nClimb ticklists and beta notes will remain preserved.`;
-
-    if (!window.confirm(confirmMsg)) return;
-
     setIsPruning(true);
     setPruneResult(null);
     setErrorStatus(null);
-
     try {
       const res = await pruneArchivedClimbPhotos(pruningDays);
-      setPruneResult(`Cleaned up ${res.removedCount} photos (freed ~${formatBytes(res.freedBytesEstimate)})!`);
+      setPruneResult(
+        `Cleaned up ${res.removedCount} photos (freed ~${formatStorageBytes(res.freedBytesEstimate)})!`
+      );
       await fetchLiveStorageStats();
       setTimeout(() => setPruneResult(null), 4000);
-    } catch (e: any) {
-      setErrorStatus(e?.message || 'Failed to prune photos');
+    } catch (e: unknown) {
+      setErrorStatus(e instanceof Error ? e.message : 'Failed to prune photos');
       setTimeout(() => setErrorStatus(null), 3500);
     } finally {
       setIsPruning(false);
     }
   };
 
-  const handleRemoveWallPhoto = async (areaId: string, areaName: string) => {
-    if (removingAreaId) return;
-    if (!window.confirm(`Remove panorama photo for "${areaName}"?`)) return;
-    setRemovingAreaId(areaId);
+  const handleConfirmRemoveWallPhoto = async () => {
+    if (!pendingRemoveArea) return;
+    const target = pendingRemoveArea;
+    setRemovingAreaId(target.id);
     try {
-      await removeAreaPhoto(areaId);
-      setPruneResult(`Removed photo for ${areaName}`);
+      await removeAreaPhoto(target.id);
+      setPruneResult(`Removed photo for ${target.name}`);
       await fetchLiveStorageStats();
       setTimeout(() => setPruneResult(null), 3000);
-    } catch (e: any) {
-      setErrorStatus(e?.message || 'Failed to remove wall photo');
+    } catch (e: unknown) {
+      setErrorStatus(e instanceof Error ? e.message : 'Failed to remove wall photo');
       setTimeout(() => setErrorStatus(null), 3000);
     } finally {
       setRemovingAreaId(null);
@@ -190,319 +199,122 @@ export const PhotoStorageManager: React.FC<PhotoStorageManagerProps> = ({
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <HardDrive className="w-4 h-4 text-sky-400" />
-          <label className="ds-label">
-            Photo Storage &amp; Quota
-          </label>
-        </div>
-        {isSupabaseConfigured && (
-          <button
-            type="button"
-            onClick={fetchLiveStorageStats}
-            disabled={isQueryingBucket}
-            title="Refresh live storage metrics from Supabase bucket"
-            className="p-1.5 rounded-lg bg-surface-elevated hover:bg-surface-high text-slate-300 hover:text-white transition-colors border border-white/[0.08] disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isQueryingBucket ? 'animate-spin text-sky-400' : ''}`} />
-          </button>
-        )}
-      </div>
+      <StorageQuotaCard
+        isSupabaseConfigured={isSupabaseConfigured}
+        isQueryingBucket={isQueryingBucket}
+        onRefresh={fetchLiveStorageStats}
+        totalUsedBytes={totalUsedBytes}
+        percentUsed={percentUsed}
+        totalPhotosCount={totalPhotosCount}
+        totalWallPhotosCount={totalWallPhotosCount}
+        activeClimbPhotosCount={activeClimbsWithPhotos.length}
+        archivedClimbPhotosCount={archivedClimbsWithPhotos.length}
+      />
 
       {pruneResult && (
-        <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-semibold flex items-center gap-2 animate-in fade-in">
+        <div
+          role="status"
+          className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-semibold flex items-center gap-2 animate-in fade-in"
+        >
           <Check className="w-4 h-4 shrink-0" />
           <span>{pruneResult}</span>
         </div>
       )}
 
       {errorStatus && (
-        <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs font-semibold flex items-center gap-2 animate-in fade-in">
+        <div
+          role="alert"
+          className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs font-semibold flex items-center gap-2 animate-in fade-in"
+        >
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{errorStatus}</span>
         </div>
       )}
 
-      {/* Storage Quota Card */}
-      <div className="p-3.5 rounded-lg bg-carbon border border-white/[0.07] flex flex-col gap-3">
-        <div className="flex items-center justify-between">
-          <div className="flex flex-col">
-            <span className="text-xs font-bold text-slate-200">Supabase Storage</span>
-            <span className="text-[11px] text-slate-400 tabular-nums">
-              ~{formatBytes(totalUsedBytes)} used of 1.0 GB limit
-            </span>
-          </div>
-          <span className="font-mono tabular-nums text-xs font-bold text-sky-300">
-            {percentUsed < 0.1 ? '<0.1%' : `${percentUsed.toFixed(1)}%`}
-          </span>
-        </div>
+      <PhotoAssetsList
+        wallPhotos={wallPhotos}
+        climbsWithPhotos={climbsWithPhotos}
+        areasById={areasById}
+        removingAreaId={removingAreaId}
+        onPreviewPhoto={setPreviewPhoto}
+        onRequestRemoveWallPhoto={setPendingRemoveArea}
+      />
 
-        {/* Progress Bar */}
-        <div className="w-full h-2 bg-surface-high rounded-full overflow-hidden flex">
-          <div
-            className="h-full bg-sky-400 transition-all duration-500 rounded-full"
-            style={{ width: `${Math.max(percentUsed, 1.5)}%` }}
+      <PhotoPruneCard
+        pruningDays={pruningDays}
+        onChangePruningDays={setPruningDays}
+        archivedCount={archivedClimbsWithPhotos.length}
+        archivedUsedBytes={archivedUsedBytes}
+        matchingCount={matchingArchivedPhotos.length}
+        matchingBytesEstimate={matchingArchivedPhotos.length * ESTIMATED_CLIMB_BYTES}
+        isPruning={isPruning}
+        onRequestPrune={() => setConfirmPruneOpen(true)}
+        autoPruneEnabled={autoPruneEnabled}
+        onToggleAutoPrune={handleToggleAutoPrune}
+      />
+
+      {/* Lightbox Preview Modal via ModalShell */}
+      <ModalShell
+        isOpen={Boolean(previewPhoto)}
+        onClose={() => setPreviewPhoto(null)}
+        title={previewPhoto?.title || 'Photo Preview'}
+        headerIcon={
+          <div className="p-1.5 rounded-lg bg-sky-500/15 text-sky-400">
+            <ImageIcon className="w-4 h-4" />
+          </div>
+        }
+        size="lg"
+        placement="center"
+        bodyClassName="p-3 bg-black/50 flex items-center justify-center"
+      >
+        {previewPhoto && (
+          <img
+            src={previewPhoto.url}
+            alt={previewPhoto.title}
+            decoding="async"
+            className="max-w-full max-h-[70dvh] object-contain rounded-xl"
           />
-        </div>
+        )}
+      </ModalShell>
 
-        {/* Metrics Grid */}
-        <div className="grid grid-cols-4 gap-2 pt-1">
-          <div className="p-2 rounded-md bg-surface border border-white/[0.07] text-center">
-            <span className="text-[10px] text-slate-400 block truncate">Total</span>
-            <span className="text-sm font-bold font-mono tabular-nums text-white">{totalPhotosCount}</span>
-          </div>
-          <div className="p-2 rounded-md bg-surface border border-white/[0.07] text-center">
-            <span className="text-[10px] text-slate-400 block truncate">Wall Photos</span>
-            <span className="text-sm font-bold font-mono tabular-nums text-sky-400">{totalWallPhotosCount}</span>
-          </div>
-          <div className="p-2 rounded-md bg-surface border border-white/[0.07] text-center">
-            <span className="text-[10px] text-slate-400 block truncate">Active Climbs</span>
-            <span className="text-sm font-bold font-mono tabular-nums text-emerald-400">{activeClimbsWithPhotos.length}</span>
-          </div>
-          <div className="p-2 rounded-md bg-surface border border-white/[0.07] text-center">
-            <span className="text-[10px] text-slate-400 block truncate">Archived</span>
-            <span className="text-sm font-bold font-mono tabular-nums text-amber-400">{archivedClimbsWithPhotos.length}</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Uploaded Photos Assets Breakdown */}
-      {(wallPhotos.length > 0 || climbsWithPhotos.length > 0) && (
-        <div className="p-3.5 rounded-lg bg-carbon border border-white/[0.07] flex flex-col gap-2.5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              <ImageIcon className="w-3.5 h-3.5 text-sky-400" />
-              <h4 className="text-xs font-bold text-slate-200 tabular-nums">
-                Active Photo Assets ({wallPhotos.length + climbsWithPhotos.length})
-              </h4>
-            </div>
-            <span className="text-[10px] text-slate-400 tabular-nums">
-              {wallPhotos.length} wall • {climbsWithPhotos.length} climb
-            </span>
-          </div>
-
-          <div className="flex flex-col gap-2 pt-1 max-h-56 overflow-y-auto pr-1">
-            {/* Wall Panorama Photos */}
-            {wallPhotos.map((area) => {
-              const isRemovingArea = removingAreaId === area.id;
-              return (
-              <div
-                key={`area-${area.id}`}
-                className="flex items-center justify-between p-2 rounded-md bg-surface border border-white/[0.07] text-xs"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div
-                    onClick={() => setPreviewPhoto({ title: `${area.name} (Wall Panorama)`, url: area.image_url! })}
-                    className="w-10 h-10 rounded overflow-hidden bg-surface-high border border-white/[0.1] shrink-0 cursor-pointer group relative"
-                  >
-                    <img src={area.image_url!} alt={area.name} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
-                    <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
-                      <Eye className="w-3 h-3 text-white" />
-                    </div>
-                  </div>
-                  <div className="flex flex-col min-w-0">
-                    <span className="font-bold text-slate-200 text-xs truncate">{area.name}</span>
-                    <span className="text-[10px] text-sky-400">
-                      Wall Panorama
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setPreviewPhoto({ title: `${area.name} (Wall Panorama)`, url: area.image_url! })}
-                    className="p-1.5 rounded bg-surface-elevated hover:bg-surface-high text-slate-300 hover:text-white transition-colors"
-                    title="View photo"
-                  >
-                    <Eye className="w-3 h-3" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={Boolean(removingAreaId)}
-                    onClick={() => handleRemoveWallPhoto(area.id, area.name)}
-                    className="p-1.5 rounded bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 transition-colors disabled:opacity-50"
-                    title="Remove wall photo"
-                  >
-                    {isRemovingArea ? <Loader2 className="w-3 h-3 animate-spin" /> : <Trash2 className="w-3 h-3" />}
-                  </button>
-                </div>
-              </div>
-              );
-            })}
-
-            {/* Climb Photos */}
-            {climbsWithPhotos.slice(0, 10).map((boulder) => {
-              const area = areas.find((a) => a.id === boulder.area_id);
-              return (
-                <div
-                  key={`boulder-${boulder.id}`}
-                  className="flex items-center justify-between p-2 rounded-md bg-surface border border-white/[0.07] text-xs"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div
-                      onClick={() => setPreviewPhoto({ title: `${boulder.hold_colour} ${boulder.grade} (${area?.name || 'Climb'})`, url: boulder.image_url! })}
-                      className="w-10 h-10 rounded overflow-hidden bg-surface-high border border-white/[0.1] shrink-0 cursor-pointer group relative"
-                    >
-                      <img src={boulder.image_url!} alt={boulder.grade} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
-                      <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
-                        <Eye className="w-3 h-3 text-white" />
-                      </div>
-                    </div>
-                    <div className="flex flex-col min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <HoldSwatch color={boulder.hold_colour} size="xs" />
-                        <span className="font-bold text-white text-xs font-mono tabular-nums">{boulder.grade}</span>
-                        <span className="text-[10px] text-slate-400 truncate">• {boulder.hold_colour}</span>
-                      </div>
-                      <span className="text-[10px] text-slate-400 truncate">
-                        {area?.name || 'Climb'} {boulder.is_archived && <span className="text-amber-400 font-semibold">(Archived)</span>}
-                      </span>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setPreviewPhoto({ title: `${boulder.hold_colour} ${boulder.grade} (${area?.name || 'Climb'})`, url: boulder.image_url! })}
-                    className="p-1.5 rounded bg-surface-elevated hover:bg-surface-high text-slate-300 hover:text-white transition-colors"
-                    title="View photo"
-                  >
-                    <Eye className="w-3 h-3" />
-                  </button>
-                </div>
-              );
-            })}
-
-            {climbsWithPhotos.length > 10 && (
-              <p className="text-[11px] text-slate-400 text-center py-1 tabular-nums">
-                + {climbsWithPhotos.length - 10} more climbs with photos
-              </p>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Prune Archived Photos Action */}
-      <div className="p-3.5 rounded-lg bg-carbon border border-white/[0.07] flex flex-col gap-3">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h4 className="text-xs font-bold text-slate-200">Prune Old Archived Photos</h4>
-            <p className="text-[11px] text-slate-400">
-              Free storage by removing photos from archived problem resets.
-            </p>
-          </div>
-          {archivedClimbsWithPhotos.length > 0 && (
-            <span className="text-[11px] font-mono tabular-nums font-semibold text-amber-400 shrink-0">
-              ~{formatBytes(archivedUsedBytes)}
-            </span>
-          )}
-        </div>
-
-        {/* Filter Selection */}
-        <div className="grid grid-cols-3 gap-1.5">
-          <button
-            type="button"
-            onClick={() => setPruningDays(0)}
-            className={`py-1.5 px-2 rounded-md text-xs font-bold transition-colors border ${
-              pruningDays === 0
-                ? 'bg-surface-high text-white border-amber-400/60'
-                : 'bg-surface border-white/[0.07] text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            All Archived
-          </button>
-          <button
-            type="button"
-            onClick={() => setPruningDays(30)}
-            className={`py-1.5 px-2 rounded-md text-xs font-bold transition-colors border tabular-nums ${
-              pruningDays === 30
-                ? 'bg-surface-high text-white border-amber-400/60'
-                : 'bg-surface border-white/[0.07] text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            &gt; 30 Days Old
-          </button>
-          <button
-            type="button"
-            onClick={() => setPruningDays(60)}
-            className={`py-1.5 px-2 rounded-md text-xs font-bold transition-colors border tabular-nums ${
-              pruningDays === 60
-                ? 'bg-surface-high text-white border-amber-400/60'
-                : 'bg-surface border-white/[0.07] text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            &gt; 60 Days Old
-          </button>
-        </div>
-
-        {/* Action Button */}
-        <button
-          type="button"
-          onClick={handlePrune}
-          disabled={isPruning || matchingArchivedPhotos.length === 0}
-          className="w-full py-2.5 px-4 rounded-md text-xs font-bold bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 disabled:opacity-35 disabled:pointer-events-none flex items-center justify-center gap-2 active-press transition-colors tabular-nums"
-        >
-          {isPruning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+      {/* Confirm Prune Archived Photos */}
+      <ConfirmDialog
+        isOpen={confirmPruneOpen}
+        onClose={() => setConfirmPruneOpen(false)}
+        onConfirm={handleConfirmPrune}
+        title="Prune Archived Photos"
+        subtitle={pruningDays === 0 ? 'All archived resets' : `Archived > ${pruningDays} days ago`}
+        description={
           <span>
-            {isPruning
-              ? 'Pruning photos…'
-              : matchingArchivedPhotos.length === 0
-              ? 'No matching archived photos to prune'
-              : `Prune ${matchingArchivedPhotos.length} archived photos (~${formatBytes(
-                  matchingArchivedPhotos.length * ESTIMATED_CLIMB_BYTES
-                )})`}
+            Permanently remove photos from{' '}
+            <strong className="font-mono text-white">{matchingArchivedPhotos.length}</strong>{' '}
+            archived {matchingArchivedPhotos.length === 1 ? 'climb' : 'climbs'}? This frees ~
+            <strong className="font-mono text-amber-300">
+              {formatStorageBytes(matchingArchivedPhotos.length * ESTIMATED_CLIMB_BYTES)}
+            </strong>{' '}
+            of storage while preserving all climb grades, ticklists, attempts, and beta notes.
           </span>
-        </button>
+        }
+        confirmLabel={`Prune ${matchingArchivedPhotos.length} Photos`}
+        tone="danger"
+        isLoading={isPruning}
+      />
 
-        {/* Auto-Prune Toggle */}
-        <div className="flex items-center justify-between pt-1 border-t border-white/[0.07]">
-          <div className="flex items-center gap-2">
-            <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-            <span className="text-xs text-slate-300 font-medium">Auto-prune photos on reset</span>
-          </div>
-          <button
-            type="button"
-            onClick={handleToggleAutoPrune}
-            className={`w-9 h-5 rounded-full transition-colors relative ${
-              autoPruneEnabled ? 'bg-sky-500' : 'bg-surface-high'
-            }`}
-          >
-            <div
-              className={`w-3.5 h-3.5 rounded-full bg-white transition-transform absolute top-0.5 ${
-                autoPruneEnabled ? 'right-0.5' : 'left-0.5'
-              }`}
-            />
-          </button>
-        </div>
-      </div>
-
-      {/* Lightbox Preview Modal */}
-      {previewPhoto && (
-        <div
-          onClick={() => setPreviewPhoto(null)}
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="relative max-w-lg w-full bg-surface rounded-2xl overflow-hidden border border-white/[0.1] shadow-2xl flex flex-col"
-          >
-            <div className="flex items-center justify-between p-3 border-b border-white/[0.08] bg-carbon/80">
-              <span className="text-xs font-bold text-white truncate">{previewPhoto.title}</span>
-              <button
-                type="button"
-                onClick={() => setPreviewPhoto(null)}
-                className="p-1 rounded-lg text-slate-400 hover:text-white transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-2 flex items-center justify-center bg-black/40 max-h-[70vh] overflow-hidden">
-              <img src={previewPhoto.url} alt={previewPhoto.title} className="max-w-full max-h-[65vh] object-contain rounded-lg" />
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Confirm Remove Wall Panorama */}
+      <ConfirmDialog
+        isOpen={Boolean(pendingRemoveArea)}
+        onClose={() => setPendingRemoveArea(null)}
+        onConfirm={handleConfirmRemoveWallPhoto}
+        title="Remove Wall Panorama"
+        description={
+          pendingRemoveArea
+            ? `Permanently delete the wall panorama photo for "${pendingRemoveArea.name}"? You can upload a new panorama anytime.`
+            : ''
+        }
+        confirmLabel="Remove Photo"
+        tone="danger"
+        isLoading={Boolean(removingAreaId)}
+      />
     </div>
   );
 };
