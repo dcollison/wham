@@ -1,4 +1,11 @@
 import {
+  GRADE_BASE_POINTS,
+  FLASH_BONUS_MULTIPLIER,
+  calculateBoulderCompPoints,
+  computeGymCompLeaderboard,
+  computeMonthlyHallOfFame
+} from '../src/lib/compScoring';
+import {
   COMP_POINTS_CONFIG,
   getCompProblemPoints,
   computeCompWallStandings,
@@ -22,7 +29,7 @@ import {
   getWinterRoundBoulderId,
   computeWinterSeriesOverallStandings
 } from '../src/lib/winterSeries';
-import { INITIAL_PROFILES, INITIAL_AREAS, INITIAL_BOULDERS } from '../src/lib/seedData';
+import { INITIAL_PROFILES, INITIAL_AREAS, INITIAL_BOULDERS, INITIAL_GYMS } from '../src/lib/seedData';
 import { Attempt, Boulder } from '../src/types';
 
 function assert(condition: boolean, message: string) {
@@ -278,3 +285,110 @@ for (const round of WINTER_SERIES_ROUNDS) {
   }
 }
 console.log('✓ Edge cases (untried records, duplicate attempts, local merge preservation & SQL parity) verified');
+
+console.log('--- 7. Testing Monthly Comp Scoring (Bonuses, Month Boundaries, Archived, Tie-Breakers & Hall of Fame) ---');
+// 7A: Base points & +25% flash bonus scale
+assert(GRADE_BASE_POINTS.VB === 50 && GRADE_BASE_POINTS.V0 === 100 && GRADE_BASE_POINTS['V10+'] === 1200, 'GRADE_BASE_POINTS scale mismatch');
+assert(FLASH_BONUS_MULTIPLIER === 0.25, 'FLASH_BONUS_MULTIPLIER must be 0.25');
+const vbFlash = calculateBoulderCompPoints('VB', true);
+assert(vbFlash.basePoints === 50 && vbFlash.flashBonus === 13 && vbFlash.totalPoints === 63, 'VB flash points mismatch');
+const v4Send = calculateBoulderCompPoints('V4', false);
+const v4Flash = calculateBoulderCompPoints('V4', true);
+assert(v4Send.totalPoints === 500 && v4Send.flashBonus === 0, 'V4 send points mismatch');
+assert(v4Flash.totalPoints === 625 && v4Flash.flashBonus === 125, 'V4 flash points mismatch');
+
+// 7B: Empty inputs
+const emptyComp = computeGymCompLeaderboard('all', [], [], [], [], 'active_set');
+assert(emptyComp.activeBouldersCount === 0 && emptyComp.totalPossiblePoints === 0 && emptyComp.standings.length === 0, 'Empty comp leaderboard mismatch');
+
+// 7C: Month boundaries, archived boulders, comp-boulder exclusion & tie-breakers
+const gymId = INITIAL_GYMS[0].id;
+const areaId = INITIAL_AREAS[0].id;
+const compTestBoulders: Boulder[] = [
+  { id: 'mc-1', gym_id: gymId, area_id: areaId, hold_colour: 'Blue', grade: 'V4', position_order: 1, date_added: '2026-09-01', is_archived: true },
+  { id: 'mc-2', gym_id: gymId, area_id: areaId, hold_colour: 'Green', grade: 'V2', position_order: 2, date_added: '2026-10-01', is_archived: false },
+  { id: 'mc-3', gym_id: gymId, area_id: areaId, hold_colour: 'Yellow', grade: 'V2', position_order: 3, date_added: '2026-10-01', is_archived: false },
+  { id: 'mc-4', gym_id: gymId, area_id: areaId, hold_colour: 'Red', grade: 'V5', position_order: 4, date_added: '2026-10-01', is_archived: false },
+  { id: 'mc-comp', gym_id: gymId, area_id: areaId, hold_colour: 'Black', grade: 'V8', position_order: 5, date_added: '2026-10-01', is_archived: false, is_comp: true, comp_number: 1 }
+];
+
+const octEndLocal = new Date(2026, 9, 31, 23, 59, 59, 999).toISOString();
+const novStartLocal = new Date(2026, 10, 1, 0, 0, 0, 0).toISOString();
+
+const compTestAttempts: Attempt[] = [
+  // October boundary: Alex sends archived V4 (500 pts) + comp boulder (must be excluded!)
+  { id: 'mca-1', boulder_id: 'mc-1', user_id: alex.id, status: 'sent', attempt_count: 3, logged_at: octEndLocal },
+  { id: 'mca-comp', boulder_id: 'mc-comp', user_id: alex.id, status: 'flashed', attempt_count: 1, logged_at: octEndLocal },
+  // November boundary:
+  // Alex: 2x V2 sent (300 + 300 = 600 pts, 2 tops, 0 flashes, 4 attempts)
+  { id: 'mca-2', boulder_id: 'mc-2', user_id: alex.id, status: 'sent', attempt_count: 2, logged_at: novStartLocal },
+  { id: 'mca-3', boulder_id: 'mc-3', user_id: alex.id, status: 'sent', attempt_count: 2, logged_at: novStartLocal },
+  // Dale: 1x V5 sent (600 pts, 1 top, 0 flashes, 2 attempts) -> tied on points with Alex, loses on topsCount (1 < 2)!
+  { id: 'mca-4', boulder_id: 'mc-4', user_id: dale.id, status: 'sent', attempt_count: 2, logged_at: novStartLocal },
+  // Taiye: exact tie with Dale (1x V5 sent, 600 pts, 1 top, 0 flashes, 2 attempts) -> shared rank #2!
+  { id: 'mca-5', boulder_id: 'mc-4', user_id: taiye.id, status: 'sent', attempt_count: 2, logged_at: novStartLocal },
+  // Euan: 1x V5 sent on 5 tries (600 pts, 1 top, 0 flashes, 5 attempts) -> loses on fewest attempts tie-breaker (rank #4)!
+  { id: 'mca-6', boulder_id: 'mc-4', user_id: euan.id, status: 'sent', attempt_count: 5, logged_at: novStartLocal }
+];
+
+const octBoard = computeGymCompLeaderboard(gymId, INITIAL_GYMS, compTestBoulders, compTestAttempts, INITIAL_PROFILES, '2026-10');
+assert(octBoard.activeBouldersCount === 1, `Past month Oct should include archived boulder topped in Oct (expected 1, got ${octBoard.activeBouldersCount})`);
+assert(octBoard.standings[0].climber.id === alex.id && octBoard.standings[0].totalPoints === 500, 'Oct leader must be Alex with 500 pts (comp boulder excluded)');
+
+const novBoard = computeGymCompLeaderboard(gymId, INITIAL_GYMS, compTestBoulders, compTestAttempts, INITIAL_PROFILES, '2026-11');
+assert(novBoard.standings[0].climber.id === alex.id && novBoard.standings[0].rank === 1, 'Nov #1 must be Alex (2 tops > 1 top at 600 pts)');
+const daleNov = novBoard.standings.find((s) => s.climber.id === dale.id)!;
+const taiyeNov = novBoard.standings.find((s) => s.climber.id === taiye.id)!;
+const euanNov = novBoard.standings.find((s) => s.climber.id === euan.id)!;
+assert(daleNov.rank === 2 && taiyeNov.rank === 2, `Dale and Taiye must tie at rank #2, got ${daleNov.rank}/${taiyeNov.rank}`);
+assert(euanNov.rank === 4, `Euan must rank #4 after 2-way tie at #2 (more attempts on tops), got ${euanNov.rank}`);
+
+const activeSetBoard = computeGymCompLeaderboard(gymId, INITIAL_GYMS, compTestBoulders, compTestAttempts, INITIAL_PROFILES, 'active_set');
+assert(activeSetBoard.activeBouldersCount === 3, `active_set must exclude archived mc-1 and comp mc-comp (expected 3, got ${activeSetBoard.activeBouldersCount})`);
+assert(activeSetBoard.standings.find((s) => s.climber.id === alex.id)!.totalPoints === 600, 'active_set must not score archived boulder mc-1');
+
+// 7D: Hall of Fame batch parity with per-month computeGymCompLeaderboard
+const hof = computeMonthlyHallOfFame(gymId, INITIAL_GYMS, compTestBoulders, compTestAttempts, INITIAL_PROFILES);
+const hofOct = hof.find((e) => e.month.key === '2026-10');
+const hofNov = hof.find((e) => e.month.key === '2026-11');
+assert(hofOct?.champion?.climber.id === alex.id && hofOct.totalTops === 1 && hofOct.totalParticipants === 1, 'Hall of Fame Oct parity mismatch');
+assert(hofNov?.champion?.climber.id === alex.id && hofNov.totalTops === 5 && hofNov.totalParticipants === 4, 'Hall of Fame Nov parity mismatch');
+console.log('✓ Monthly comp scoring (bonuses, boundaries, archived, ties, Hall of Fame parity) verified');
+
+console.log('--- 8. Testing Comp Wall & Winter Series Empty Inputs, Archived Filter & Deep Tie-Breakers ---');
+// 8A: Empty inputs
+assert(computeCompWallStandings([], [], []).length === 0, 'Empty regular comp standings mismatch');
+assert(computeCompWallScorecard([], []).length === 0, 'Empty regular comp scorecard mismatch');
+assert(computeWinterRoundStandings([], [], []).length === 0, 'Empty winter round standings mismatch');
+assert(computeWinterRoundScorecard([], []).length === 0, 'Empty winter round scorecard mismatch');
+assert(computeWinterSeriesOverallStandings([], [], [], nov11).length === 0, 'Empty winter overall standings mismatch');
+
+// 8B: Archived filter on regular comp wall & Winter Series
+const mixedArchivedComp: Boulder[] = [
+  { ...regularCompBoulders[0], is_archived: false },
+  { ...regularCompBoulders[1], is_archived: true }
+];
+const regNoArch = computeCompWallStandings(mixedArchivedComp, regularCompAttempts, INITIAL_PROFILES, false);
+const regWithArch = computeCompWallStandings(mixedArchivedComp, regularCompAttempts, INITIAL_PROFILES, true);
+assert(regNoArch.find((s) => s.climber.id === dale.id)!.totalPoints === 10, 'includeArchived=false must exclude archived comp boulder');
+assert(regWithArch.find((s) => s.climber.id === dale.id)!.totalPoints === 17, 'includeArchived=true must include archived comp boulder');
+assert(computeCompWallScorecard(mixedArchivedComp, regularCompAttempts, false).length === 1, 'Comp scorecard includeArchived=false mismatch');
+assert(computeWinterRoundScorecard(r2Boulders, [], false).length === 0, 'Winter scorecard includeArchived=false must exclude archived upcoming round boulders');
+
+// 8C: Exact tie ranks (1, 1, 3) on regular comp wall
+const tieCompAttempts: Attempt[] = [
+  { id: 'tc-1', boulder_id: 'reg-comp-1', user_id: alex.id, status: 'flashed', attempt_count: 1, logged_at: '2026-11-11T10:00:00Z' },
+  { id: 'tc-2', boulder_id: 'reg-comp-1', user_id: dale.id, status: 'flashed', attempt_count: 1, logged_at: '2026-11-11T10:05:00Z' },
+  { id: 'tc-3', boulder_id: 'reg-comp-1', user_id: taiye.id, status: 'sent', attempt_count: 2, logged_at: '2026-11-11T10:10:00Z' }
+];
+const tieCompStandings = computeCompWallStandings(regularCompBoulders, tieCompAttempts, [alex, dale, taiye]);
+assert(tieCompStandings[0].rank === 1 && tieCompStandings[1].rank === 1 && tieCompStandings[2].rank === 3, 'Regular comp shared rank (1, 1, 3) mismatch');
+
+// 8D: Winter Series 5th tie-breaker (fewest attempts on tops)
+const wsTieAttempts: Attempt[] = [
+  { id: 'wt-1', boulder_id: getWinterRoundBoulderId(1, 1), user_id: alex.id, status: 'sent', attempt_count: 2, logged_at: '2026-11-11T10:00:00Z' },
+  { id: 'wt-2', boulder_id: getWinterRoundBoulderId(1, 1), user_id: dale.id, status: 'sent', attempt_count: 5, logged_at: '2026-11-11T10:05:00Z' }
+];
+const wsTieStandings = computeWinterRoundStandings(r1Boulders, wsTieAttempts, [alex, dale], true);
+assert(wsTieStandings[0].climber.id === alex.id && wsTieStandings[0].rank === 1 && wsTieStandings[1].rank === 2, 'Winter Series fewest attempts on tops tie-breaker mismatch');
+console.log('✓ Comp wall & Winter Series empty inputs, archived filters, and deep tie-breakers verified');

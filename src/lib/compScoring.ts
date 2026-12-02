@@ -1,4 +1,18 @@
-import { Boulder, Attempt, Profile, Gym, Grade, GRADES } from '../types';
+import { Boulder, Attempt, Profile, Gym, Grade } from '../types';
+import {
+  areCompStandingsTiedBase,
+  assignCompetitionRanks,
+  compareCompStandingsBase,
+  formatMonthKey,
+  formatMonthLabels,
+  getDaysRemainingInMonth,
+  getGradeIndex,
+  getMonthDateBounds,
+  groupAttemptsByMonth,
+  indexById,
+  isEffectiveFlash,
+  isSendStatus
+} from './domainUtils';
 
 /**
  * Standard bouldering competition base point values per grade.
@@ -60,6 +74,45 @@ export interface CompMonthInfo {
   daysRemaining?: number;
 }
 
+export interface GymCompLeaderboardData {
+  gymId: string;
+  gymName: string;
+  activeBouldersCount: number;
+  totalPossiblePoints: number; // Maximum possible points if all active boulders are flashed
+  totalBasePoints: number; // Maximum base points if all active boulders are topped
+  standings: ClimberCompStanding[];
+  monthInfo?: CompMonthInfo;
+  isMonthly: boolean;
+}
+
+export interface MonthlyHallOfFameEntry {
+  month: CompMonthInfo;
+  champion: ClimberCompStanding | null;
+  runnersUp: ClimberCompStanding[];
+  totalTops: number;
+  totalParticipants: number;
+}
+
+function buildCompMonthInfo(
+  year: number,
+  month: number,
+  currentMonth: CompMonthInfo,
+  keyOverride?: string
+): CompMonthInfo {
+  const key = keyOverride ?? formatMonthKey(year, month);
+  const isCurrent = key === currentMonth.key;
+  const { label, shortLabel } = formatMonthLabels(year, month);
+  return {
+    key,
+    year,
+    month,
+    label,
+    shortLabel,
+    isCurrent,
+    daysRemaining: isCurrent ? currentMonth.daysRemaining : undefined
+  };
+}
+
 /**
  * Get info for the current calendar month
  */
@@ -67,24 +120,16 @@ export function getCurrentCompMonth(): CompMonthInfo {
   const now = new Date();
   const year = now.getFullYear();
   const month = now.getMonth() + 1;
-  const key = `${year}-${String(month).padStart(2, '0')}`;
-  const dateObj = new Date(year, month - 1, 1);
-  const label = dateObj.toLocaleString('en-US', { month: 'long', year: 'numeric' });
-  const shortLabel = dateObj.toLocaleString('en-US', { month: 'short', year: 'numeric' });
-
-  // Days remaining until end of the month
-  const lastDayOfMonth = new Date(year, month, 0).getDate();
-  const currentDay = now.getDate();
-  const daysRemaining = Math.max(0, lastDayOfMonth - currentDay);
+  const { label, shortLabel } = formatMonthLabels(year, month);
 
   return {
-    key,
+    key: formatMonthKey(year, month),
     year,
     month,
     label,
     shortLabel,
     isCurrent: true,
-    daysRemaining
+    daysRemaining: getDaysRemainingInMonth(now)
   };
 }
 
@@ -97,48 +142,24 @@ export function getAvailableCompMonths(attempts: Attempt[]): CompMonthInfo[] {
   const monthMap = new Map<string, { year: number; month: number }>();
   monthMap.set(current.key, { year: current.year, month: current.month });
 
-  attempts.forEach((a) => {
-    if (!a.logged_at) return;
-    const d = new Date(a.logged_at);
-    if (isNaN(d.getTime())) return;
+  for (let i = 0; i < attempts.length; i++) {
+    const loggedAt = attempts[i].logged_at;
+    if (!loggedAt) continue;
+    const d = new Date(loggedAt);
+    if (Number.isNaN(d.getTime())) continue;
     const year = d.getFullYear();
     const month = d.getMonth() + 1;
-    const key = `${year}-${String(month).padStart(2, '0')}`;
+    const key = formatMonthKey(year, month);
     if (!monthMap.has(key)) {
       monthMap.set(key, { year, month });
     }
-  });
+  }
 
   const sortedKeys = Array.from(monthMap.keys()).sort().reverse();
-
   return sortedKeys.map((key) => {
     const { year, month } = monthMap.get(key)!;
-    const isCurrent = key === current.key;
-    const dateObj = new Date(year, month - 1, 1);
-    const label = dateObj.toLocaleString('en-US', { month: 'long', year: 'numeric' });
-    const shortLabel = dateObj.toLocaleString('en-US', { month: 'short', year: 'numeric' });
-
-    return {
-      key,
-      year,
-      month,
-      label,
-      shortLabel,
-      isCurrent,
-      daysRemaining: isCurrent ? current.daysRemaining : undefined
-    };
+    return buildCompMonthInfo(year, month, current, key);
   });
-}
-
-export interface GymCompLeaderboardData {
-  gymId: string;
-  gymName: string;
-  activeBouldersCount: number;
-  totalPossiblePoints: number; // Maximum possible points if all active boulders are flashed
-  totalBasePoints: number; // Maximum base points if all active boulders are topped
-  standings: ClimberCompStanding[];
-  monthInfo?: CompMonthInfo;
-  isMonthly: boolean;
 }
 
 /**
@@ -157,131 +178,104 @@ export function calculateBoulderCompPoints(
   };
 }
 
-/**
- * Compute competition leaderboard standings for a gym or across all gyms.
- * Supports:
- * - 'current': Current active monthly competition (default)
- * - 'YYYY-MM': Specific past or active month competition (e.g. '2026-08')
- * - 'active_set': All active (non-archived) boulders currently set in the gym
- */
-export function computeGymCompLeaderboard(
-  gymId: string, // 'all' or specific gym id
-  gyms: Gym[],
-  boulders: Boulder[],
-  attempts: Attempt[],
-  climbers: Profile[],
-  monthKey: string = 'current'
-): GymCompLeaderboardData {
+interface GymBoulderIndex {
+  gymName: string;
+  gymBoulderMap: Map<string, Boulder>;
+  nonArchivedGymBoulders: Boulder[];
+}
+
+function buildGymBoulderIndex(gymId: string, gyms: Gym[], boulders: Boulder[]): GymBoulderIndex {
   const gymObj = gyms.find((g) => g.id === gymId);
   const gymName = gymId === 'all' ? 'All Gyms' : (gymObj?.name || 'Current Gym');
 
-  const isMonthly = monthKey !== 'active_set';
-  let monthInfo: CompMonthInfo | undefined = undefined;
-
-  // 1. Resolve boulders and attempts based on mode
-  let activeBoulders: Boulder[] = [];
-  let attemptsToScore: Attempt[] = [];
-
-  const gymBoulders = boulders.filter(
-    (b) => (gymId === 'all' || b.gym_id === gymId) && !b.is_comp
-  );
   const gymBoulderMap = new Map<string, Boulder>();
-  gymBoulders.forEach((b) => gymBoulderMap.set(b.id, b));
+  const nonArchivedGymBoulders: Boulder[] = [];
 
-  if (!isMonthly) {
-    // Mode A: Active Wall Set (Only non-archived boulders currently on the wall)
-    activeBoulders = gymBoulders.filter((b) => !b.is_archived);
-    attemptsToScore = attempts;
-  } else {
-    // Mode B: Monthly Competition
-    const currentMonth = getCurrentCompMonth();
-    const targetKey = monthKey === 'current' ? currentMonth.key : monthKey;
-    const isCurrent = targetKey === currentMonth.key;
-
-    const [yStr, mStr] = targetKey.split('-');
-    const year = parseInt(yStr, 10) || currentMonth.year;
-    const month = parseInt(mStr, 10) || currentMonth.month;
-    const dateObj = new Date(year, month - 1, 1);
-
-    monthInfo = {
-      key: targetKey,
-      year,
-      month,
-      label: dateObj.toLocaleString('en-US', { month: 'long', year: 'numeric' }),
-      shortLabel: dateObj.toLocaleString('en-US', { month: 'short', year: 'numeric' }),
-      isCurrent,
-      daysRemaining: isCurrent ? currentMonth.daysRemaining : undefined
-    };
-
-    // Filter attempts logged within this calendar month
-    const startOfMonth = new Date(year, month - 1, 1, 0, 0, 0, 0);
-    const endOfMonth = new Date(year, month, 0, 23, 59, 59, 999);
-
-    attemptsToScore = attempts.filter((a) => {
-      if (!a.logged_at) return false;
-      const d = new Date(a.logged_at);
-      return d >= startOfMonth && d <= endOfMonth;
-    });
-
-    // In-scope boulders for this month:
-    // Any boulder topped this month + (if current month) all currently active boulders in the gym
-    const monthBoulderIds = new Set<string>();
-    if (isCurrent) {
-      gymBoulders.filter((b) => !b.is_archived).forEach((b) => monthBoulderIds.add(b.id));
+  for (let i = 0; i < boulders.length; i++) {
+    const b = boulders[i];
+    if ((gymId !== 'all' && b.gym_id !== gymId) || b.is_comp) continue;
+    gymBoulderMap.set(b.id, b);
+    if (!b.is_archived) {
+      nonArchivedGymBoulders.push(b);
     }
-    attemptsToScore.forEach((a) => {
-      if ((a.status === 'sent' || a.status === 'flashed') && gymBoulderMap.has(a.boulder_id)) {
-        monthBoulderIds.add(a.boulder_id);
-      }
-    });
-
-    activeBoulders = Array.from(monthBoulderIds)
-      .map((id) => gymBoulderMap.get(id)!)
-      .filter(Boolean);
   }
 
-  const activeBoulderMap = new Map<string, Boulder>();
-  activeBoulders.forEach((b) => activeBoulderMap.set(b.id, b));
+  return { gymName, gymBoulderMap, nonArchivedGymBoulders };
+}
+
+/**
+ * Core O(A + B + C log C) leaderboard computation operating on pre-indexed gym boulders
+ * and pre-scoped attempts.
+ */
+function computeLeaderboardFromScopedData(
+  gymId: string,
+  index: GymBoulderIndex,
+  attemptsToScore: Attempt[],
+  climbers: Profile[],
+  isMonthly: boolean,
+  monthInfo: CompMonthInfo | undefined
+): GymCompLeaderboardData {
+  // 1. Resolve in-scope boulders
+  let activeBoulders: Boulder[];
+  if (!isMonthly) {
+    activeBoulders = index.nonArchivedGymBoulders;
+  } else {
+    const monthBoulderIds = new Set<string>();
+    if (monthInfo?.isCurrent) {
+      for (let i = 0; i < index.nonArchivedGymBoulders.length; i++) {
+        monthBoulderIds.add(index.nonArchivedGymBoulders[i].id);
+      }
+    }
+    for (let i = 0; i < attemptsToScore.length; i++) {
+      const a = attemptsToScore[i];
+      if (isSendStatus(a.status) && index.gymBoulderMap.has(a.boulder_id)) {
+        monthBoulderIds.add(a.boulder_id);
+      }
+    }
+    activeBoulders = [];
+    for (const id of monthBoulderIds) {
+      const b = index.gymBoulderMap.get(id);
+      if (b) activeBoulders.push(b);
+    }
+  }
+
+  const activeBoulderMap = indexById(activeBoulders);
 
   // 2. Compute maximum available points in this set
   let totalBasePoints = 0;
   let totalPossiblePoints = 0;
-
-  activeBoulders.forEach((b) => {
-    const { basePoints, totalPoints } = calculateBoulderCompPoints(b.grade, true);
+  for (let i = 0; i < activeBoulders.length; i++) {
+    const { basePoints, totalPoints } = calculateBoulderCompPoints(activeBoulders[i].grade, true);
     totalBasePoints += basePoints;
     totalPossiblePoints += totalPoints;
-  });
+  }
 
-  // 3. Compute each climber's comp score
+  // 3. Single O(A) pass: group best send attempt per (userId, boulderId)
+  const bestByUser = new Map<string, Map<string, Attempt>>();
+  for (let i = 0; i < attemptsToScore.length; i++) {
+    const a = attemptsToScore[i];
+    if (!isSendStatus(a.status) || !activeBoulderMap.has(a.boulder_id)) continue;
+
+    let userMap = bestByUser.get(a.user_id);
+    if (!userMap) {
+      userMap = new Map<string, Attempt>();
+      bestByUser.set(a.user_id, userMap);
+    }
+
+    const existing = userMap.get(a.boulder_id);
+    if (!existing) {
+      userMap.set(a.boulder_id, a);
+    } else if (
+      (a.status === 'flashed' && existing.status !== 'flashed') ||
+      (a.status === existing.status && a.attempt_count > 0 && a.attempt_count < existing.attempt_count)
+    ) {
+      userMap.set(a.boulder_id, a);
+    }
+  }
+
+  // 4. Score each climber in O(climber sends)
   const standings: ClimberCompStanding[] = climbers.map((climber) => {
-    // Find all completed attempts by this climber on in-scope boulders
-    const climberAttempts = attemptsToScore.filter(
-      (a) =>
-        a.user_id === climber.id &&
-        activeBoulderMap.has(a.boulder_id) &&
-        (a.status === 'sent' || a.status === 'flashed')
-    );
-
-    // If there are multiple attempts on the same boulder, pick the best one (flashed > sent, lowest attempts)
-    const bestAttemptPerBoulder = new Map<string, Attempt>();
-    climberAttempts.forEach((a) => {
-      const existing = bestAttemptPerBoulder.get(a.boulder_id);
-      if (!existing) {
-        bestAttemptPerBoulder.set(a.boulder_id, a);
-      } else {
-        if (a.status === 'flashed' && existing.status !== 'flashed') {
-          bestAttemptPerBoulder.set(a.boulder_id, a);
-        } else if (
-          a.status === existing.status &&
-          a.attempt_count > 0 &&
-          a.attempt_count < existing.attempt_count
-        ) {
-          bestAttemptPerBoulder.set(a.boulder_id, a);
-        }
-      }
-    });
-
+    const bestAttemptPerBoulder = bestByUser.get(climber.id);
     const toppedBoulders: BoulderCompResult[] = [];
     let climberTotalPoints = 0;
     let climberBasePoints = 0;
@@ -291,46 +285,45 @@ export function computeGymCompLeaderboard(
     let hardestSend: Grade | null = null;
     let hardestSendIdx = -1;
 
-    bestAttemptPerBoulder.forEach((attempt, boulderId) => {
-      const boulder = activeBoulderMap.get(boulderId);
-      if (!boulder) return;
+    if (bestAttemptPerBoulder) {
+      bestAttemptPerBoulder.forEach((attempt, boulderId) => {
+        const boulder = activeBoulderMap.get(boulderId);
+        if (!boulder) return;
 
-      const isFlash = attempt.status === 'flashed' || attempt.attempt_count === 1;
-      const { basePoints, flashBonus, totalPoints } = calculateBoulderCompPoints(
-        boulder.grade,
-        isFlash
-      );
+        const isFlash = isEffectiveFlash(attempt.status, attempt.attempt_count);
+        const { basePoints, flashBonus, totalPoints } = calculateBoulderCompPoints(
+          boulder.grade,
+          isFlash
+        );
 
-      climberTotalPoints += totalPoints;
-      climberBasePoints += basePoints;
-      climberFlashBonus += flashBonus;
-      attemptsOnTops += Math.max(attempt.attempt_count, 1);
+        climberTotalPoints += totalPoints;
+        climberBasePoints += basePoints;
+        climberFlashBonus += flashBonus;
+        attemptsOnTops += Math.max(attempt.attempt_count, 1);
 
-      if (isFlash) {
-        climberFlashesCount += 1;
-      }
+        if (isFlash) climberFlashesCount += 1;
 
-      const gIdx = GRADES.indexOf(boulder.grade);
-      if (gIdx > hardestSendIdx) {
-        hardestSendIdx = gIdx;
-        hardestSend = boulder.grade;
-      }
+        const gIdx = getGradeIndex(boulder.grade);
+        if (gIdx > hardestSendIdx) {
+          hardestSendIdx = gIdx;
+          hardestSend = boulder.grade;
+        }
 
-      toppedBoulders.push({
-        boulder,
-        grade: boulder.grade,
-        basePoints,
-        flashBonus,
-        totalPoints,
-        isFlash,
-        attemptsCount: attempt.attempt_count,
-        loggedAt: attempt.logged_at
+        toppedBoulders.push({
+          boulder,
+          grade: boulder.grade,
+          basePoints,
+          flashBonus,
+          totalPoints,
+          isFlash,
+          attemptsCount: attempt.attempt_count,
+          loggedAt: attempt.logged_at
+        });
       });
-    });
+    }
 
-    // Sort topped boulders by grade (highest first), then flash, then points
     toppedBoulders.sort((a, b) => {
-      const gDiff = GRADES.indexOf(b.grade) - GRADES.indexOf(a.grade);
+      const gDiff = getGradeIndex(b.grade) - getGradeIndex(a.grade);
       if (gDiff !== 0) return gDiff;
       if (a.isFlash !== b.isFlash) return a.isFlash ? -1 : 1;
       return b.totalPoints - a.totalPoints;
@@ -338,17 +331,13 @@ export function computeGymCompLeaderboard(
 
     const topsCount = toppedBoulders.length;
     const completionPercentage =
-      activeBoulders.length > 0
-        ? Math.round((topsCount / activeBoulders.length) * 100)
-        : 0;
+      activeBoulders.length > 0 ? Math.round((topsCount / activeBoulders.length) * 100) : 0;
     const pointsPercentage =
-      totalPossiblePoints > 0
-        ? Math.round((climberTotalPoints / totalPossiblePoints) * 100)
-        : 0;
+      totalPossiblePoints > 0 ? Math.round((climberTotalPoints / totalPossiblePoints) * 100) : 0;
 
     return {
       climber,
-      rank: 1, // temporary, assigned below
+      rank: 1,
       totalPoints: climberTotalPoints,
       basePoints: climberBasePoints,
       flashBonusPoints: climberFlashBonus,
@@ -362,46 +351,13 @@ export function computeGymCompLeaderboard(
     };
   });
 
-  // 4. Sort standings by competition rules:
-  // 1st: Total Comp Points
-  // 2nd: Tops Count
-  // 3rd: Flashes Count
-  // 4th: Fewest Attempts on Tops
-  standings.sort((a, b) => {
-    if (b.totalPoints !== a.totalPoints) {
-      return b.totalPoints - a.totalPoints;
-    }
-    if (b.topsCount !== a.topsCount) {
-      return b.topsCount - a.topsCount;
-    }
-    if (b.flashesCount !== a.flashesCount) {
-      return b.flashesCount - a.flashesCount;
-    }
-    return a.attemptsOnTops - b.attemptsOnTops;
-  });
-
-  // 5. Assign ranks (supporting ties)
-  let currentRank = 1;
-  for (let i = 0; i < standings.length; i++) {
-    if (i > 0) {
-      const prev = standings[i - 1];
-      const curr = standings[i];
-      const isTied =
-        curr.totalPoints === prev.totalPoints &&
-        curr.topsCount === prev.topsCount &&
-        curr.flashesCount === prev.flashesCount &&
-        curr.attemptsOnTops === prev.attemptsOnTops;
-
-      if (!isTied) {
-        currentRank = i + 1;
-      }
-    }
-    standings[i].rank = currentRank;
-  }
+  // 5. Sort standings and assign ranks (supporting ties)
+  standings.sort(compareCompStandingsBase);
+  assignCompetitionRanks(standings, areCompStandingsTiedBase);
 
   return {
     gymId,
-    gymName,
+    gymName: index.gymName,
     activeBouldersCount: activeBoulders.length,
     totalPossiblePoints,
     totalBasePoints,
@@ -411,16 +367,51 @@ export function computeGymCompLeaderboard(
   };
 }
 
-export interface MonthlyHallOfFameEntry {
-  month: CompMonthInfo;
-  champion: ClimberCompStanding | null;
-  runnersUp: ClimberCompStanding[];
-  totalTops: number;
-  totalParticipants: number;
+/**
+ * Compute competition leaderboard standings for a gym or across all gyms.
+ * Supports:
+ * - 'current': Current active monthly competition (default)
+ * - 'YYYY-MM': Specific past or active month competition (e.g. '2026-08')
+ * - 'active_set': All active (non-archived) boulders currently set in the gym
+ */
+export function computeGymCompLeaderboard(
+  gymId: string,
+  gyms: Gym[],
+  boulders: Boulder[],
+  attempts: Attempt[],
+  climbers: Profile[],
+  monthKey: string = 'current'
+): GymCompLeaderboardData {
+  const index = buildGymBoulderIndex(gymId, gyms, boulders);
+  const isMonthly = monthKey !== 'active_set';
+
+  if (!isMonthly) {
+    return computeLeaderboardFromScopedData(gymId, index, attempts, climbers, false, undefined);
+  }
+
+  const currentMonth = getCurrentCompMonth();
+  const targetKey = monthKey === 'current' ? currentMonth.key : monthKey;
+  const [yStr, mStr] = targetKey.split('-');
+  const year = parseInt(yStr, 10) || currentMonth.year;
+  const month = parseInt(mStr, 10) || currentMonth.month;
+  const monthInfo = buildCompMonthInfo(year, month, currentMonth, targetKey);
+
+  const { startMs, endMs } = getMonthDateBounds(year, month);
+  const attemptsToScore: Attempt[] = [];
+  for (let i = 0; i < attempts.length; i++) {
+    const a = attempts[i];
+    if (!a.logged_at) continue;
+    const ms = new Date(a.logged_at).getTime();
+    if (ms >= startMs && ms <= endMs) {
+      attemptsToScore.push(a);
+    }
+  }
+
+  return computeLeaderboardFromScopedData(gymId, index, attemptsToScore, climbers, true, monthInfo);
 }
 
 /**
- * Compute the historical Hall of Fame across all months.
+ * Compute the historical Hall of Fame across all months in O(B + A + M * C log C).
  */
 export function computeMonthlyHallOfFame(
   gymId: string,
@@ -430,14 +421,18 @@ export function computeMonthlyHallOfFame(
   climbers: Profile[]
 ): MonthlyHallOfFameEntry[] {
   const allMonths = getAvailableCompMonths(attempts);
+  const index = buildGymBoulderIndex(gymId, gyms, boulders);
+  const attemptsByMonth = groupAttemptsByMonth(attempts);
+
   return allMonths.map((month) => {
-    const data = computeGymCompLeaderboard(
+    const monthAttempts = attemptsByMonth.get(month.key) ?? [];
+    const data = computeLeaderboardFromScopedData(
       gymId,
-      gyms,
-      boulders,
-      attempts,
+      index,
+      monthAttempts,
       climbers,
-      month.key
+      true,
+      month
     );
     const activeParticipants = data.standings.filter((s) => s.totalPoints > 0);
     const champion = activeParticipants[0] || null;
@@ -453,4 +448,3 @@ export function computeMonthlyHallOfFame(
     };
   });
 }
-

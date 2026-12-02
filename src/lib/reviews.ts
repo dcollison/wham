@@ -157,6 +157,9 @@ export function normalizeGradeOpinion(raw?: string | null): GradeOpinion | null 
   return null;
 }
 
+const RATING_PRIORITY_ORDER: readonly ReviewRating[] = ['good', 'ok', 'rough'];
+const GRADE_OPINION_PRIORITY_ORDER: readonly GradeOpinion[] = ['hard', 'soft', 'fair'];
+
 export function calcBoulderReviewSummary(reviews: BoulderReview[]): BoulderReviewSummary {
   const ratingCounts: Record<ReviewRating, number> = { good: 0, ok: 0, rough: 0 };
   const gradeOpinionCounts: Record<GradeOpinion, number> = { soft: 0, fair: 0, hard: 0 };
@@ -164,7 +167,8 @@ export function calcBoulderReviewSummary(reviews: BoulderReview[]): BoulderRevie
   let totalRatings = 0;
   let totalGradeOpinions = 0;
 
-  for (const r of reviews) {
+  for (let i = 0; i < reviews.length; i++) {
+    const r = reviews[i];
     const normRating = normalizeRating(r.rating);
     if (normRating) {
       ratingCounts[normRating]++;
@@ -179,20 +183,18 @@ export function calcBoulderReviewSummary(reviews: BoulderReview[]): BoulderRevie
 
   const positivePercentage = totalRatings > 0 ? Math.round((ratingCounts.good / totalRatings) * 100) : null;
 
-  // Dominant rating
   let dominantRating: ReviewRating | null = null;
   let maxRatingCount = 0;
-  for (const key of ['good', 'ok', 'rough'] as ReviewRating[]) {
+  for (const key of RATING_PRIORITY_ORDER) {
     if (ratingCounts[key] > maxRatingCount) {
       maxRatingCount = ratingCounts[key];
       dominantRating = key;
     }
   }
 
-  // Consensus grade opinion
   let consensusGrade: GradeOpinion | null = null;
   let consensusCount = 0;
-  for (const key of ['hard', 'soft', 'fair'] as GradeOpinion[]) {
+  for (const key of GRADE_OPINION_PRIORITY_ORDER) {
     if (gradeOpinionCounts[key] > consensusCount) {
       consensusCount = gradeOpinionCounts[key];
       consensusGrade = key;
@@ -236,30 +238,66 @@ export interface ReviewAnalyticsStats {
   topRoughBoulders: Array<{ boulder: Boulder; roughCount: number; totalReviews: number }>;
 }
 
+interface BoulderReviewAccumulator {
+  goodCount: number;
+  roughCount: number;
+  softCount: number;
+  hardCount: number;
+  totalReviews: number;
+  totalGradeVotes: number;
+}
+
 export function computeReviewAnalytics(
   allReviews: BoulderReview[],
   allBoulders: Boulder[],
   filterClimberId?: string | null
 ): ReviewAnalyticsStats {
-  const scopedReviews = filterClimberId
-    ? allReviews.filter((r) => r.user_id === filterClimberId)
-    : allReviews;
-
   const ratingCounts: Record<ReviewRating, number> = { good: 0, ok: 0, rough: 0 };
   const gradeOpinionCounts: Record<GradeOpinion, number> = { soft: 0, fair: 0, hard: 0 };
+  const boulderStatsMap = new Map<string, BoulderReviewAccumulator>();
+
+  let scopedReviewCount = 0;
   let totalRatings = 0;
   let totalGradeOpinions = 0;
 
-  for (const r of scopedReviews) {
+  // Single O(R) pass computes both scoped climber stats and gym-wide boulder spotlight stats
+  for (let i = 0; i < allReviews.length; i++) {
+    const r = allReviews[i];
     const normRating = normalizeRating(r.rating);
-    if (normRating) {
-      ratingCounts[normRating]++;
-      totalRatings++;
-    }
     const normGrade = normalizeGradeOpinion(r.grade_opinion);
+
+    if (!filterClimberId || r.user_id === filterClimberId) {
+      scopedReviewCount++;
+      if (normRating) {
+        ratingCounts[normRating]++;
+        totalRatings++;
+      }
+      if (normGrade) {
+        gradeOpinionCounts[normGrade]++;
+        totalGradeOpinions++;
+      }
+    }
+
+    let stat = boulderStatsMap.get(r.boulder_id);
+    if (!stat) {
+      stat = {
+        goodCount: 0,
+        roughCount: 0,
+        softCount: 0,
+        hardCount: 0,
+        totalReviews: 0,
+        totalGradeVotes: 0
+      };
+      boulderStatsMap.set(r.boulder_id, stat);
+    }
+    stat.totalReviews++;
+    if (normRating === 'good') stat.goodCount++;
+    else if (normRating === 'rough') stat.roughCount++;
+
     if (normGrade) {
-      gradeOpinionCounts[normGrade]++;
-      totalGradeOpinions++;
+      stat.totalGradeVotes++;
+      if (normGrade === 'soft') stat.softCount++;
+      else if (normGrade === 'hard') stat.hardCount++;
     }
   }
 
@@ -277,7 +315,7 @@ export function computeReviewAnalytics(
 
   const positivePercentage = totalRatings > 0 ? ratingPercentages.good : null;
 
-  let tendency: 'tough' | 'generous' | 'spot-on' | 'balanced' | 'pending' = 'pending';
+  let tendency: ReviewAnalyticsStats['tendency'] = 'pending';
   let tendencyLabel = 'Need more votes';
 
   if (totalGradeOpinions >= 2) {
@@ -300,49 +338,20 @@ export function computeReviewAnalytics(
     }
   }
 
-  // Aggregate by boulder for spotlight highlights
-  const boulderStatsMap = new Map<string, {
-    goodCount: number;
-    roughCount: number;
-    softCount: number;
-    hardCount: number;
-    totalReviews: number;
-    totalGradeVotes: number;
-  }>();
-
-  for (const r of allReviews) {
-    if (!boulderStatsMap.has(r.boulder_id)) {
-      boulderStatsMap.set(r.boulder_id, {
-        goodCount: 0,
-        roughCount: 0,
-        softCount: 0,
-        hardCount: 0,
-        totalReviews: 0,
-        totalGradeVotes: 0
-      });
-    }
-    const stat = boulderStatsMap.get(r.boulder_id)!;
-    stat.totalReviews++;
-    const normRating = normalizeRating(r.rating);
-    if (normRating === 'good') stat.goodCount++;
-    if (normRating === 'rough') stat.roughCount++;
-
-    const normGrade = normalizeGradeOpinion(r.grade_opinion);
-    if (normGrade) stat.totalGradeVotes++;
-    if (normGrade === 'soft') stat.softCount++;
-    if (normGrade === 'hard') stat.hardCount++;
+  const activeBouldersMap = new Map<string, Boulder>();
+  for (let i = 0; i < allBoulders.length; i++) {
+    const b = allBoulders[i];
+    if (!b.is_archived) activeBouldersMap.set(b.id, b);
   }
 
-  const activeBouldersMap = new Map<string, Boulder>(allBoulders.map((b) => [b.id, b]));
-
-  const topCrowdPleasers: Array<{ boulder: Boulder; goodCount: number; totalReviews: number }> = [];
-  const topSpicyBoulders: Array<{ boulder: Boulder; hardCount: number; totalVotes: number }> = [];
-  const topSoftBoulders: Array<{ boulder: Boulder; softCount: number; totalVotes: number }> = [];
-  const topRoughBoulders: Array<{ boulder: Boulder; roughCount: number; totalReviews: number }> = [];
+  const topCrowdPleasers: ReviewAnalyticsStats['topCrowdPleasers'] = [];
+  const topSpicyBoulders: ReviewAnalyticsStats['topSpicyBoulders'] = [];
+  const topSoftBoulders: ReviewAnalyticsStats['topSoftBoulders'] = [];
+  const topRoughBoulders: ReviewAnalyticsStats['topRoughBoulders'] = [];
 
   for (const [boulderId, stats] of boulderStatsMap.entries()) {
     const boulder = activeBouldersMap.get(boulderId);
-    if (!boulder || boulder.is_archived) continue;
+    if (!boulder) continue;
 
     if (stats.goodCount > 0) {
       topCrowdPleasers.push({ boulder, goodCount: stats.goodCount, totalReviews: stats.totalReviews });
@@ -364,7 +373,7 @@ export function computeReviewAnalytics(
   topRoughBoulders.sort((a, b) => b.roughCount - a.roughCount || b.totalReviews - a.totalReviews);
 
   return {
-    totalReviews: scopedReviews.length,
+    totalReviews: scopedReviewCount,
     totalRatings,
     totalGradeOpinions,
     ratingCounts,
