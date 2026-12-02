@@ -1,17 +1,32 @@
-import React, { useState } from 'react';
-import { Boulder, Attempt, Profile, getHoldCardStyle, LogAttemptParams } from '../../types';
+import React, { useState, useMemo, useCallback } from 'react';
+import {
+  Boulder,
+  Attempt,
+  Profile,
+  AdjacentBoulderRef,
+  getHoldCardStyle,
+  LogAttemptParams
+} from '../../types';
 import { HoldBadge } from './HoldBadge';
 import { HoldSwatch } from './HoldSwatch';
 import { ClimberStatusPills } from './ClimberStatusPills';
-import { Zap, Check, Clock, MessageSquare, Camera, FileText, Plus, Loader2 } from 'lucide-react';
-import { calcBoulderReviewSummary, GRADE_OPINION_CONFIG, REVIEW_RATING_CONFIG, BoulderReviewSummary } from '../../lib/reviews';
+import { BoulderQuickActions } from './list/BoulderQuickActions';
+import { MessageSquare, Camera, FileText } from 'lucide-react';
+import {
+  calcBoulderReviewSummary,
+  GRADE_OPINION_CONFIG,
+  REVIEW_RATING_CONFIG,
+  BoulderReviewSummary
+} from '../../lib/reviews';
 import { isWinterSeriesBoulder } from '../../lib/winterSeries';
 
 const EMPTY_REVIEW_SUMMARY: BoulderReviewSummary = calcBoulderReviewSummary([]);
 
-interface BoulderCardProps {
+export interface BoulderCardProps {
   boulder: Boulder;
   attempts: Attempt[];
+  /** Optional O(1) pre-resolved attempt for `currentUserId` from `attemptsByBoulderUser`. */
+  currentUserAttempt?: Attempt;
   climbers: Profile[];
   currentUserId?: string;
   commentCount: number;
@@ -22,9 +37,88 @@ interface BoulderCardProps {
   onLogAttempt?: (params: LogAttemptParams) => Promise<void>;
 }
 
+function areAdjacentRefsEqual(
+  a?: AdjacentBoulderRef | null,
+  b?: AdjacentBoulderRef | null
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.hold_colour === b.hold_colour &&
+    a.grade === b.grade &&
+    a.is_comp === b.is_comp &&
+    a.comp_number === b.comp_number
+  );
+}
+
+function areBouldersCardEqual(a: Boulder, b: Boulder): boolean {
+  if (a === b) return true;
+  return (
+    a.id === b.id &&
+    a.area_id === b.area_id &&
+    a.gym_id === b.gym_id &&
+    a.hold_colour === b.hold_colour &&
+    a.grade === b.grade &&
+    a.position_order === b.position_order &&
+    a.display_order === b.display_order &&
+    a.is_comp === b.is_comp &&
+    a.comp_number === b.comp_number &&
+    a.image_url === b.image_url &&
+    a.notes === b.notes &&
+    a.is_archived === b.is_archived &&
+    a.date_added === b.date_added &&
+    areAdjacentRefsEqual(a.adjacent_prev, b.adjacent_prev) &&
+    areAdjacentRefsEqual(a.adjacent_next, b.adjacent_next)
+  );
+}
+
+function areAttemptsListEqual(a: Attempt[], b: Attempt[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function areReviewSummariesEqual(
+  a?: BoulderReviewSummary,
+  b?: BoulderReviewSummary
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.dominantRating === b.dominantRating &&
+    a.consensusGrade === b.consensusGrade &&
+    a.totalReviews === b.totalReviews
+  );
+}
+
+/**
+ * Custom comparator prevents untouched cards from re-rendering when another boulder's
+ * attempt updates (since `computeOrderedActiveBoulders` & `groupAttemptsByBoulder` rebuild
+ * wrapper objects/bucket arrays on every attempt mutation).
+ */
+function areBoulderCardPropsEqual(prev: BoulderCardProps, next: BoulderCardProps): boolean {
+  return (
+    prev.currentUserId === next.currentUserId &&
+    prev.commentCount === next.commentCount &&
+    prev.areaName === next.areaName &&
+    prev.climbers === next.climbers &&
+    prev.currentUserAttempt === next.currentUserAttempt &&
+    prev.onQuickLog === next.onQuickLog &&
+    prev.onOpenDetails === next.onOpenDetails &&
+    prev.onLogAttempt === next.onLogAttempt &&
+    areBouldersCardEqual(prev.boulder, next.boulder) &&
+    areAttemptsListEqual(prev.attempts, next.attempts) &&
+    areReviewSummariesEqual(prev.reviewSummary, next.reviewSummary)
+  );
+}
+
 const BoulderCardComponent: React.FC<BoulderCardProps> = ({
   boulder,
   attempts,
+  currentUserAttempt,
   climbers,
   currentUserId,
   commentCount,
@@ -36,74 +130,104 @@ const BoulderCardComponent: React.FC<BoulderCardProps> = ({
   const [isLoggingInstant, setIsLoggingInstant] = useState<'inc' | 'send' | 'top' | null>(null);
 
   const reviewSummary = propReviewSummary ?? EMPTY_REVIEW_SUMMARY;
+  const isWinter = isWinterSeriesBoulder(boulder);
 
-  const userAttempt = attempts.find(
-    a => a.user_id === currentUserId && (a.status as string) !== 'untried'
-  );
-  const cardStyle = getHoldCardStyle(boulder.hold_colour);
+  // Prefer O(1) pre-resolved attempt from `attemptsByBoulderUser`; fall back to local scan
+  const rawUserAttempt =
+    currentUserAttempt !== undefined
+      ? currentUserAttempt
+      : currentUserId
+      ? attempts.find((a) => a.user_id === currentUserId)
+      : undefined;
 
-  const isFlash = userAttempt?.status === 'flashed';
-  const isSent = userAttempt?.status === 'sent';
-  const isProject = userAttempt?.status === 'attempted';
+  const userAttempt =
+    rawUserAttempt && (rawUserAttempt.status as string) !== 'untried' ? rawUserAttempt : undefined;
+
+  const cardStyle = useMemo(() => getHoldCardStyle(boulder.hold_colour), [boulder.hold_colour]);
 
   let borderClass = 'border-white/[0.07] hover:border-white/[0.14] surface-card';
-  if (isFlash) {
+  if (userAttempt?.status === 'flashed') {
     borderClass = 'border-amber-400/45 hover:border-amber-400/65';
-  } else if (isSent) {
+  } else if (userAttempt?.status === 'sent') {
     borderClass = 'border-emerald-400/40 hover:border-emerald-400/60';
-  } else if (isProject) {
+  } else if (userAttempt?.status === 'attempted') {
     borderClass = 'border-sky-400/40 hover:border-sky-400/60';
   }
 
-  // 1-Tap Quick "+" Increment: adds 1 attempt (falls off without sending)
-  const handleQuickIncrement = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (!currentUserId || isLoggingInstant || !onLogAttempt) return;
-    setIsLoggingInstant('inc');
-    try {
-      const nextCount = userAttempt ? userAttempt.attempt_count + 1 : 1;
-      await onLogAttempt({
-        boulderId: boulder.id,
-        status: 'attempted',
-        attemptCount: nextCount,
-        loggedAt: new Date().toISOString(),
-        userId: currentUserId
-      });
-    } finally {
-      setIsLoggingInstant(null);
-    }
-  };
+  // Referentially stable callback so ClimberStatusPills memo stays effective
+  const handleClimberClick = useCallback(
+    (climberId: string) => {
+      onQuickLog(boulder, climberId);
+    },
+    [boulder, onQuickLog]
+  );
 
-  // 1-Tap Quick Send:
-  // - On untried boulder: records 1st-try send as a FLASH (status: 'flashed', 1 try)
-  // - On projecting boulder: increments tries (attempt_count + 1) and records send (status: 'sent')
-  const handleQuickSend = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (!currentUserId || isLoggingInstant || !onLogAttempt) return;
-    setIsLoggingInstant('send');
-    try {
-      if (!userAttempt) {
+  // 1-Tap Quick "+" Increment: adds 1 attempt (falls off without sending)
+  const handleQuickIncrement = useCallback(
+    async (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (!currentUserId || isLoggingInstant || !onLogAttempt) return;
+      setIsLoggingInstant('inc');
+      try {
+        const nextCount = userAttempt ? userAttempt.attempt_count + 1 : 1;
         await onLogAttempt({
           boulderId: boulder.id,
-          status: 'flashed',
-          attemptCount: 1,
+          status: 'attempted',
+          attemptCount: nextCount,
           loggedAt: new Date().toISOString(),
           userId: currentUserId
         });
-      } else {
-        const sendCount = userAttempt.attempt_count + 1;
+      } finally {
+        setIsLoggingInstant(null);
+      }
+    },
+    [boulder.id, currentUserId, isLoggingInstant, onLogAttempt, userAttempt]
+  );
+
+  // 1-Tap Quick Send: untried -> Flash (1 try); projecting -> Sent (tries + 1)
+  const handleQuickSend = useCallback(
+    async (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (!currentUserId || isLoggingInstant || !onLogAttempt) return;
+      setIsLoggingInstant('send');
+      try {
+        await onLogAttempt({
+          boulderId: boulder.id,
+          status: userAttempt ? 'sent' : 'flashed',
+          attemptCount: userAttempt ? userAttempt.attempt_count + 1 : 1,
+          loggedAt: new Date().toISOString(),
+          userId: currentUserId
+        });
+      } finally {
+        setIsLoggingInstant(null);
+      }
+    },
+    [boulder.id, currentUserId, isLoggingInstant, onLogAttempt, userAttempt]
+  );
+
+  // 1-Tap Winter Series Top (2 pts)
+  const handleWinterTop = useCallback(
+    async (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (!currentUserId || isLoggingInstant || !onLogAttempt) return;
+      setIsLoggingInstant('top');
+      try {
         await onLogAttempt({
           boulderId: boulder.id,
           status: 'sent',
-          attemptCount: sendCount,
+          attemptCount: 2,
           loggedAt: new Date().toISOString(),
           userId: currentUserId
         });
+      } finally {
+        setIsLoggingInstant(null);
       }
-    } finally {
-      setIsLoggingInstant(null);
-    }
-  };
+    },
+    [boulder.id, currentUserId, isLoggingInstant, onLogAttempt]
+  );
+
+  const displayNum =
+    boulder.comp_number ?? boulder.display_order ?? Math.round(boulder.position_order);
 
   return (
     <div
@@ -113,13 +237,12 @@ const BoulderCardComponent: React.FC<BoulderCardProps> = ({
       {/* Left colored accent bar */}
       <div
         className="absolute left-0 top-0 bottom-0 w-[4px] z-10"
-        style={{
-          background: cardStyle.accentBarBackground
-        }}
+        style={{ background: cardStyle.accentBarBackground }}
+        aria-hidden="true"
       />
 
       {/* TIER 1: Order #, Hold Badge, and Direct Action Strip */}
-      <div className="flex items-center justify-between gap-2.5">
+      <div className="flex items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-2 min-w-0">
           <span
             className={`font-mono text-xs font-bold px-2.5 py-1 rounded-full border shrink-0 tabular-nums ${
@@ -128,7 +251,7 @@ const BoulderCardComponent: React.FC<BoulderCardProps> = ({
                 : 'text-slate-300 bg-surface border-white/[0.08]'
             }`}
           >
-            #{boulder.comp_number ?? boulder.display_order ?? Math.round(boulder.position_order)}
+            #{displayNum}
           </span>
           <HoldBadge
             color={boulder.hold_colour}
@@ -140,174 +263,30 @@ const BoulderCardComponent: React.FC<BoulderCardProps> = ({
           />
         </div>
 
-        {/* Direct Action Strip on the Card */}
         <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
-          {isFlash ? (
-            /* COMPLETED: Solid Gold Flashed Pill */
-            <button
-              type="button"
-              onClick={() => onQuickLog(boulder, currentUserId)}
-              className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-950 bg-amber-400 hover:bg-amber-300 px-3 py-1.5 rounded-full border border-amber-300 transition-all active-press animate-pop tabular-nums"
-              title="Flashed on 1st attempt. Tap to view or edit."
-            >
-              <Zap className="w-3.5 h-3.5 fill-current" />
-              <span>{isWinterSeriesBoulder(boulder) ? 'FLASH · 3pt' : 'FLASHED'}</span>
-            </button>
-          ) : isSent ? (
-            /* COMPLETED: Solid Emerald Sent Pill */
-            <button
-              type="button"
-              onClick={() => onQuickLog(boulder, currentUserId)}
-              className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-950 bg-emerald-400 hover:bg-emerald-300 px-3 py-1.5 rounded-full border border-emerald-300 transition-all active-press animate-pop tabular-nums"
-              title={`Sent in ${userAttempt.attempt_count} tries. Tap to view or edit.`}
-            >
-              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-              <span>{isWinterSeriesBoulder(boulder) ? 'TOP · 2pt' : `SENT ${userAttempt.attempt_count}`}</span>
-            </button>
-          ) : isProject ? (
-            /* PROJECTING / ZONE */
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => onQuickLog(boulder, currentUserId)}
-                className="inline-flex items-center gap-1 text-xs font-bold text-sky-300 bg-sky-500/15 hover:bg-sky-500/25 px-2.5 py-1.5 rounded-full border border-sky-500/35 transition-all active-press animate-pop tabular-nums"
-                title={isWinterSeriesBoulder(boulder) ? 'Zone reached (1 pt). Tap to edit.' : `Projecting with ${userAttempt.attempt_count} tries. Tap to view details.`}
-              >
-                <Clock className="w-3.5 h-3.5 text-sky-400 stroke-[2.5]" />
-                <span>{isWinterSeriesBoulder(boulder) ? 'ZONE · 1pt' : `PROJ ${userAttempt.attempt_count}`}</span>
-              </button>
-
-              {!isWinterSeriesBoulder(boulder) && (
-                /* Position 2: Quick '+' increment attempt */
-                <button
-                  type="button"
-                  onClick={handleQuickIncrement}
-                  disabled={Boolean(isLoggingInstant)}
-                  className="w-7 h-7 rounded-full bg-surface-elevated hover:bg-surface-high border border-white/[0.1] hover:border-white/[0.18] text-slate-200 hover:text-white flex items-center justify-center transition-all active-press disabled:opacity-60"
-                  title={`Add 1 try (now ${userAttempt.attempt_count + 1})`}
-                >
-                  {isLoggingInstant === 'inc' ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                  )}
-                </button>
-              )}
-
-              {/* Position 3: Quick Sent / Top action */}
-              <button
-                type="button"
-                onClick={handleQuickSend}
-                disabled={Boolean(isLoggingInstant)}
-                className="inline-flex items-center gap-1 text-xs font-bold text-slate-200 hover:text-emerald-300 bg-surface-elevated hover:bg-emerald-500/15 border border-white/[0.1] hover:border-emerald-400/40 px-2.5 py-1.5 rounded-full transition-all active-press disabled:opacity-60 tabular-nums"
-                title={isWinterSeriesBoulder(boulder) ? 'Upgrade to Top (2 pts)' : `Send on try ${userAttempt.attempt_count + 1}`}
-              >
-                {isLoggingInstant === 'send' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
-                ) : (
-                  <Check className="w-3.5 h-3.5 stroke-[2.5] text-emerald-400" />
-                )}
-                <span>{isWinterSeriesBoulder(boulder) ? 'TOP · 2' : 'SENT'}</span>
-              </button>
-            </div>
-          ) : isWinterSeriesBoulder(boulder) ? (
-            /* UNTRIED WINTER SERIES BOULDER: [ ZONE 1 ] | [ TOP 2 ] | [ FLASH 3 ] */
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={handleQuickIncrement}
-                disabled={Boolean(isLoggingInstant)}
-                className="px-2 py-1 rounded-full bg-surface-elevated hover:bg-sky-500/15 border border-white/[0.1] hover:border-sky-400/40 text-sky-300 text-[11px] font-bold tabular-nums transition-all active-press inline-flex items-center gap-1 disabled:opacity-60"
-                title="Mark Zone (1 pt)"
-              >
-                {isLoggingInstant === 'inc' && <Loader2 className="w-3 h-3 animate-spin" />}
-                <span>Z·1</span>
-              </button>
-              <button
-                type="button"
-                onClick={async (e) => {
-                  e.stopPropagation();
-                  if (!currentUserId || isLoggingInstant || !onLogAttempt) return;
-                  setIsLoggingInstant('top');
-                  try {
-                    await onLogAttempt({
-                      boulderId: boulder.id,
-                      status: 'sent',
-                      attemptCount: 2,
-                      loggedAt: new Date().toISOString(),
-                      userId: currentUserId
-                    });
-                  } finally {
-                    setIsLoggingInstant(null);
-                  }
-                }}
-                disabled={Boolean(isLoggingInstant)}
-                className="px-2 py-1 rounded-full bg-surface-elevated hover:bg-emerald-500/15 border border-white/[0.1] hover:border-emerald-400/40 text-emerald-300 text-[11px] font-bold tabular-nums transition-all active-press inline-flex items-center gap-1 disabled:opacity-60"
-                title="Mark Top (2 pts)"
-              >
-                {isLoggingInstant === 'top' && <Loader2 className="w-3 h-3 animate-spin" />}
-                <span>T·2</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleQuickSend}
-                disabled={Boolean(isLoggingInstant)}
-                className="px-2.5 py-1 rounded-full bg-surface-elevated hover:bg-amber-500/15 border border-white/[0.1] hover:border-amber-400/40 text-amber-300 text-[11px] font-bold tabular-nums transition-all active-press inline-flex items-center gap-1 disabled:opacity-60"
-                title="Mark Flash (3 pts)"
-              >
-                {isLoggingInstant === 'send' ? (
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                ) : (
-                  <Zap className="w-3 h-3 fill-current" />
-                )}
-                <span>3</span>
-              </button>
-            </div>
-          ) : (
-            /* UNTRIED: [ + ] | [ SENT ] (Order is identical: Quick Increment -> Quick Send) */
-            <div className="flex items-center gap-1.5">
-              {/* Position 1: Quick '+' to record 1st attempt as a project (PROJ 1) */}
-              <button
-                type="button"
-                onClick={handleQuickIncrement}
-                disabled={Boolean(isLoggingInstant)}
-                className="w-7 h-7 rounded-full bg-surface-elevated hover:bg-surface-high border border-white/[0.1] hover:border-white/[0.18] text-slate-200 hover:text-white flex items-center justify-center transition-all active-press disabled:opacity-60"
-                title="Record 1st try (fall off / project)"
-              >
-                {isLoggingInstant === 'inc' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                )}
-              </button>
-
-              {/* Position 2: Quick Sent action (1st try send = Flash!) */}
-              <button
-                type="button"
-                onClick={handleQuickSend}
-                disabled={Boolean(isLoggingInstant)}
-                className="inline-flex items-center gap-1 text-xs font-bold text-slate-200 hover:text-emerald-300 bg-surface-elevated hover:bg-emerald-500/15 border border-white/[0.1] hover:border-emerald-400/40 px-2.5 py-1.5 rounded-full transition-all active-press disabled:opacity-60"
-                title="Send on 1st try (Flash)"
-              >
-                {isLoggingInstant === 'send' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
-                ) : (
-                  <Check className="w-3.5 h-3.5 stroke-[2.5] text-emerald-400" />
-                )}
-                <span>SENT</span>
-              </button>
-            </div>
-          )}
+          <BoulderQuickActions
+            boulder={boulder}
+            userAttempt={userAttempt}
+            currentUserId={currentUserId}
+            isWinter={isWinter}
+            isLoggingInstant={isLoggingInstant}
+            onQuickLog={onQuickLog}
+            onQuickIncrement={handleQuickIncrement}
+            onQuickSend={handleQuickSend}
+            onWinterTop={handleWinterTop}
+          />
         </div>
       </div>
 
       {/* TIER 2: Spatial Cues & Metadata Subline */}
-      <div className="flex items-center justify-between gap-2.5 flex-wrap text-xs text-slate-400">
+      <div className="flex items-center justify-between gap-2 flex-wrap text-xs text-slate-400">
         {/* Clockwise Spatial Sequence Indicators */}
         <div className="flex items-center gap-1.5 text-xs min-w-0 bg-carbon/70 border border-white/[0.06] px-2.5 py-1 rounded-full">
           {boulder.adjacent_prev ? (
-            <span className="inline-flex items-center gap-1.5 text-slate-300 truncate max-w-[130px] sm:max-w-[160px]">
-              <span className="text-slate-400">←</span>
+            <span className="inline-flex items-center gap-1.5 text-slate-300 truncate max-w-[120px] sm:max-w-[160px]">
+              <span className="text-slate-400" aria-hidden="true">
+                ←
+              </span>
               <HoldSwatch color={boulder.adjacent_prev.hold_colour} size="xs" />
               <span className="text-slate-200 font-semibold font-mono tabular-nums text-[11px]">
                 {boulder.adjacent_prev.comp_number != null
@@ -319,17 +298,21 @@ const BoulderCardComponent: React.FC<BoulderCardProps> = ({
             <span className="text-slate-400 text-[11px]">Start</span>
           )}
 
-          <span className="text-slate-400">•</span>
+          <span className="text-slate-400" aria-hidden="true">
+            •
+          </span>
 
           {boulder.adjacent_next ? (
-            <span className="inline-flex items-center gap-1.5 text-slate-300 truncate max-w-[130px] sm:max-w-[160px]">
+            <span className="inline-flex items-center gap-1.5 text-slate-300 truncate max-w-[120px] sm:max-w-[160px]">
               <span className="text-slate-200 font-semibold font-mono tabular-nums text-[11px]">
                 {boulder.adjacent_next.comp_number != null
                   ? `#${boulder.adjacent_next.comp_number}`
                   : boulder.adjacent_next.grade}
               </span>
               <HoldSwatch color={boulder.adjacent_next.hold_colour} size="xs" />
-              <span className="text-slate-400">→</span>
+              <span className="text-slate-400" aria-hidden="true">
+                →
+              </span>
             </span>
           ) : (
             <span className="text-slate-400 text-[11px]">End</span>
@@ -359,7 +342,7 @@ const BoulderCardComponent: React.FC<BoulderCardProps> = ({
                 className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-full border ${gradeCfg.badgeBg} ${gradeCfg.badgeBorder} ${gradeCfg.badgeText}`}
                 title={`Grade consensus: ${gradeCfg.label}`}
               >
-                <GradeIcon className="w-3 h-3" />
+                <GradeIcon className="w-3 h-3" aria-hidden="true" />
                 <span>{gradeCfg.shortLabel}</span>
               </span>
             );
@@ -369,8 +352,9 @@ const BoulderCardComponent: React.FC<BoulderCardProps> = ({
             <button
               type="button"
               onClick={() => onOpenDetails(boulder)}
-              className="p-1 rounded-full text-slate-400 hover:text-white hover:bg-surface-high transition-colors active-press"
-              title="Climb has photo - Click to view"
+              aria-label="View climb photo"
+              className="relative p-1.5 before:content-[''] before:absolute before:-inset-2 rounded-full text-slate-400 hover:text-white hover:bg-surface-high transition-colors active-press"
+              title="Climb has photo - Tap to view"
             >
               <Camera className="w-3.5 h-3.5" />
             </button>
@@ -380,8 +364,9 @@ const BoulderCardComponent: React.FC<BoulderCardProps> = ({
             <button
               type="button"
               onClick={() => onOpenDetails(boulder)}
-              className="p-1 rounded-full text-slate-400 hover:text-amber-300 hover:bg-surface-high transition-colors active-press"
-              title="Climb has beta notes - Click to view"
+              aria-label="View climb beta notes"
+              className="relative p-1.5 before:content-[''] before:absolute before:-inset-2 rounded-full text-slate-400 hover:text-amber-300 hover:bg-surface-high transition-colors active-press"
+              title="Climb has beta notes - Tap to view"
             >
               <FileText className="w-3.5 h-3.5" />
             </button>
@@ -391,10 +376,11 @@ const BoulderCardComponent: React.FC<BoulderCardProps> = ({
             <button
               type="button"
               onClick={() => onOpenDetails(boulder)}
-              className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums font-medium text-slate-300 hover:text-white px-1.5 py-0.5 rounded-full hover:bg-surface-high transition-colors active-press"
-              title={`${commentCount} beta comments - Click to view`}
+              aria-label={`View ${commentCount} beta comments`}
+              className="relative before:content-[''] before:absolute before:-inset-y-2 before:-inset-x-1 inline-flex items-center gap-1 text-[11px] font-mono tabular-nums font-medium text-slate-300 hover:text-white px-1.5 py-1 rounded-full hover:bg-surface-high transition-colors active-press"
+              title={`${commentCount} beta comments - Tap to view`}
             >
-              <MessageSquare className="w-3.5 h-3.5 text-slate-400" />
+              <MessageSquare className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
               <span>{commentCount}</span>
             </button>
           )}
@@ -408,12 +394,12 @@ const BoulderCardComponent: React.FC<BoulderCardProps> = ({
           attempts={attempts}
           currentUserId={currentUserId}
           size="sm"
-          isWinterSeries={isWinterSeriesBoulder(boulder)}
-          onClimberClick={(climberId) => onQuickLog(boulder, climberId)}
+          isWinterSeries={isWinter}
+          onClimberClick={handleClimberClick}
         />
       </div>
     </div>
   );
 };
 
-export const BoulderCard = React.memo(BoulderCardComponent);
+export const BoulderCard = React.memo(BoulderCardComponent, areBoulderCardPropsEqual);

@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { GymArea, Boulder, Attempt, Profile } from '../../types';
+import { useAuthState } from '../../context/AuthContext';
 import { ClimberAvatar } from '../ClimberAvatar';
 import { HoldSwatch } from './HoldSwatch';
 import { computeCompWallStandings, computeCompWallScorecard } from '../../lib/compWallScoring';
@@ -10,7 +11,7 @@ import {
 } from '../../lib/winterSeries';
 import { Trophy, ChevronDown, ChevronUp, Zap, Check, Clock, Award } from 'lucide-react';
 
-interface CompWallBannerProps {
+export interface CompWallBannerProps {
   area: GymArea;
   compBoulders: Boulder[];
   attempts: Attempt[];
@@ -20,7 +21,7 @@ interface CompWallBannerProps {
   onOpenDetails: (boulder: Boulder) => void;
 }
 
-export const CompWallBanner: React.FC<CompWallBannerProps> = ({
+const CompWallBannerComponent: React.FC<CompWallBannerProps> = ({
   area,
   compBoulders,
   attempts,
@@ -30,6 +31,7 @@ export const CompWallBanner: React.FC<CompWallBannerProps> = ({
   onOpenDetails
 }) => {
   const [isMatrixOpen, setIsMatrixOpen] = useState<boolean>(false);
+  const { climbersById } = useAuthState();
   const isWinterArea = isWinterSeriesAreaId(area.id);
 
   const activeCompBoulders = useMemo(() => {
@@ -48,13 +50,17 @@ export const CompWallBanner: React.FC<CompWallBannerProps> = ({
       : computeCompWallStandings(activeCompBoulders, attempts, climbers, false);
   }, [activeCompBoulders, attempts, climbers, isWinterArea]);
 
+  // Only compute full problem scorecard matrix when expanded
   const scorecard = useMemo(() => {
+    if (!isMatrixOpen) return [];
     return isWinterArea
       ? computeWinterRoundScorecard(activeCompBoulders, attempts, false)
       : computeCompWallScorecard(activeCompBoulders, attempts, false);
-  }, [activeCompBoulders, attempts, isWinterArea]);
+  }, [isMatrixOpen, activeCompBoulders, attempts, isWinterArea]);
 
-  const activeUser = climbers.find((c) => c.id === currentUserId);
+  const activeUser = currentUserId
+    ? climbersById.get(currentUserId) ?? climbers.find((c) => c.id === currentUserId)
+    : undefined;
   const activeColor = activeUser?.accent_color || '#F59E0B';
 
   if (activeCompBoulders.length === 0) {
@@ -64,16 +70,12 @@ export const CompWallBanner: React.FC<CompWallBannerProps> = ({
   const leader = standings[0];
   const hasAnySends = leader && leader.totalPoints > 0;
 
-  const getRankBadge = (rank: number) => {
-    return `#${rank}`;
-  };
-
   return (
     <div
       style={{
         borderColor: `${activeColor}45`
       }}
-      className="bg-surface border rounded-3xl overflow-hidden transition-all shadow-md"
+      className="bg-surface border rounded-3xl overflow-hidden transition-colors shadow-md"
     >
       {/* Top Banner Header */}
       <div className="p-3.5 sm:p-4 flex items-center justify-between gap-3">
@@ -82,21 +84,25 @@ export const CompWallBanner: React.FC<CompWallBannerProps> = ({
             style={{ backgroundColor: activeColor }}
             className="w-9 h-9 rounded-lg text-black flex items-center justify-center font-black shrink-0 shadow-sm"
           >
-            <Trophy className="w-5 h-5 text-slate-950 stroke-[2.5]" />
+            <Trophy className="w-5 h-5 text-slate-950 stroke-[2.5]" aria-hidden="true" />
           </div>
 
           <div className="min-w-0">
-            <span className="text-sm font-extrabold text-white tracking-tight block">
+            <span className="text-sm font-extrabold text-white tracking-tight block truncate">
               {area.name} Comp
             </span>
 
-            <div className="text-xs text-slate-400 mt-0.5 flex items-center gap-2 truncate tabular-nums">
-              <span>{activeCompBoulders.length} problems</span>
+            <div className="text-xs text-slate-400 mt-0.5 flex items-center gap-2 truncate">
+              <span className="font-mono tabular-nums shrink-0">
+                {activeCompBoulders.length} problems
+              </span>
               {hasAnySends && leader && (
                 <>
-                  <span className="text-slate-400">•</span>
+                  <span className="text-slate-400 shrink-0">•</span>
                   <span className="truncate text-slate-300">
-                    <strong className="text-amber-300">{leader.climber.display_name}</strong> leading ({leader.totalPoints} pts)
+                    <strong className="text-amber-300">{leader.climber.display_name}</strong>{' '}
+                    leading (<span className="font-mono tabular-nums">{leader.totalPoints}</span>{' '}
+                    pts)
                   </span>
                 </>
               )}
@@ -108,10 +114,15 @@ export const CompWallBanner: React.FC<CompWallBannerProps> = ({
         <button
           type="button"
           onClick={() => setIsMatrixOpen((prev) => !prev)}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-elevated hover:bg-surface-high text-slate-200 border border-white/[0.1] text-xs font-semibold active-press transition-colors shrink-0 shadow-xs"
+          aria-expanded={isMatrixOpen}
+          className="min-h-[44px] flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-surface-elevated hover:bg-surface-high text-slate-200 border border-white/[0.1] text-xs font-semibold active-press transition-colors shrink-0 shadow-xs"
         >
           <span>Matrix</span>
-          {isMatrixOpen ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}
+          {isMatrixOpen ? (
+            <ChevronUp className="w-4 h-4 text-slate-400" aria-hidden="true" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-slate-400" aria-hidden="true" />
+          )}
         </button>
       </div>
 
@@ -124,7 +135,7 @@ export const CompWallBanner: React.FC<CompWallBannerProps> = ({
             return (
               <div
                 key={standing.climber.id}
-                className={`p-2.5 rounded-lg border flex flex-col gap-1.5 transition-all ${
+                className={`p-2.5 rounded-lg border flex flex-col gap-1.5 transition-colors ${
                   isMe
                     ? 'bg-surface-elevated border-amber-500/40 shadow-xs'
                     : 'bg-carbon/70 border-white/[0.07]'
@@ -133,7 +144,7 @@ export const CompWallBanner: React.FC<CompWallBannerProps> = ({
                 <div className="flex items-center justify-between gap-1.5">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="text-xs font-mono tabular-nums text-slate-300 shrink-0 select-none">
-                      {getRankBadge(standing.rank)}
+                      #{standing.rank}
                     </span>
                     <ClimberAvatar profile={standing.climber} size="xs" />
                     <span className="text-xs font-bold text-slate-100 truncate">
@@ -142,17 +153,18 @@ export const CompWallBanner: React.FC<CompWallBannerProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-baseline justify-between pt-0.5">
-                  <span className="font-mono text-base font-black text-amber-300 tabular-nums">
+                <div className="flex items-baseline justify-between gap-1 pt-0.5">
+                  <span className="font-mono text-base font-black text-amber-300 tabular-nums shrink-0">
                     {standing.totalPoints}{' '}
                     <span className="text-[10px] font-sans font-normal text-slate-400">pts</span>
                   </span>
                   {isWinterArea ? (
-                    <span className="font-mono text-[10px] text-slate-400 tabular-nums">
-                      {standing.flashesCount}F • {standing.topsCount - standing.flashesCount}T • {standing.zonesCount}Z
+                    <span className="font-mono text-[10px] text-slate-400 tabular-nums truncate">
+                      {standing.flashesCount}F • {standing.topsCount - standing.flashesCount}T •{' '}
+                      {standing.zonesCount}Z
                     </span>
                   ) : (
-                    <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                    <span className="font-mono text-[11px] text-slate-400 tabular-nums truncate">
                       {standing.topsCount}T • {standing.flashesCount}F
                     </span>
                   )}
@@ -165,15 +177,13 @@ export const CompWallBanner: React.FC<CompWallBannerProps> = ({
 
       {/* Expandable Scorecard Matrix Grid */}
       {isMatrixOpen && (
-        <div className="border-t border-white/[0.08] bg-carbon/80 p-3 sm:p-4 flex flex-col gap-3 animate-fadeIn">
-          <div className="flex items-center justify-between">
+        <div className="border-t border-white/[0.08] bg-carbon/80 p-3 sm:p-4 flex flex-col gap-3 animate-fadeIn motion-reduce:animate-none">
+          <div className="flex items-center justify-between gap-2">
             <span className="ds-label flex items-center gap-1.5">
-              <Award className="w-4 h-4 text-amber-400" />
+              <Award className="w-4 h-4 text-amber-400" aria-hidden="true" />
               <span>Problem Scorecard</span>
             </span>
-            <span className="text-xs text-slate-400">
-              Tap cell to log
-            </span>
+            <span className="text-xs text-slate-400">Tap cell to log</span>
           </div>
 
           <div className="overflow-x-auto rounded-lg border border-white/[0.08]">
@@ -183,7 +193,7 @@ export const CompWallBanner: React.FC<CompWallBannerProps> = ({
                   <th className="py-2.5 px-3 font-mono font-semibold text-slate-200">#</th>
                   <th className="py-2.5 px-3 font-semibold text-slate-200">Hold</th>
                   {climbers.map((climber) => (
-                    <th key={climber.id} className="py-2.5 px-3 text-center font-semibold">
+                    <th key={climber.id} className="py-2.5 px-2 text-center font-semibold">
                       <div className="flex items-center justify-center gap-1">
                         <ClimberAvatar profile={climber} size="xs" />
                         <span className="truncate max-w-[65px] hidden sm:inline">
@@ -196,49 +206,50 @@ export const CompWallBanner: React.FC<CompWallBannerProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/[0.06]">
-                {scorecard.map((item) => {
-                  return (
-                    <tr
-                      key={item.boulder.id}
-                      className="hover:bg-surface/60 transition-colors"
-                    >
-                      {/* Comp Number */}
-                      <td className="py-2 px-3 font-mono tabular-nums font-bold text-amber-400 whitespace-nowrap">
-                        #{item.compNumber}
-                      </td>
+                {scorecard.map((item) => (
+                  <tr
+                    key={item.boulder.id}
+                    className="hover:bg-surface/60 transition-colors"
+                  >
+                    {/* Comp Number */}
+                    <td className="py-2 px-3 font-mono tabular-nums font-bold text-amber-400 whitespace-nowrap">
+                      #{item.compNumber}
+                    </td>
 
-                      {/* Hold Colour */}
-                      <td className="py-2 px-3 whitespace-nowrap">
-                        <div className="flex items-center gap-2">
-                          <HoldSwatch color={item.boulder.hold_colour} size="sm" />
-                          <span className="text-slate-200 text-xs font-medium">
-                            {item.boulder.hold_colour}
-                          </span>
-                        </div>
-                      </td>
+                    {/* Hold Colour */}
+                    <td className="py-2 px-3 whitespace-nowrap">
+                      <div className="flex items-center gap-2">
+                        <HoldSwatch color={item.boulder.hold_colour} size="sm" />
+                        <span className="text-slate-200 text-xs font-medium">
+                          {item.boulder.hold_colour}
+                        </span>
+                      </div>
+                    </td>
 
-                      {/* Climber Attempts */}
-                      {climbers.map((climber) => {
-                        const att = item.userAttempts[climber.id];
-                        const isFlash = att?.status === 'flashed';
-                        const isSent = att?.status === 'sent';
-                        const isAttempted = att?.status === 'attempted';
+                    {/* Climber Attempts */}
+                    {climbers.map((climber) => {
+                      const att = item.userAttempts[climber.id];
+                      const isFlash = att?.status === 'flashed';
+                      const isSent = att?.status === 'sent';
+                      const isAttempted = att?.status === 'attempted';
 
-                        return (
-                          <td
-                            key={climber.id}
+                      return (
+                        <td key={climber.id} className="p-0.5 text-center">
+                          <button
+                            type="button"
                             onClick={() => onQuickLog(item.boulder, climber.id)}
-                            className="py-2 px-2 text-center cursor-pointer hover:bg-surface-elevated transition-colors"
+                            className="w-full min-w-[44px] min-h-[44px] px-1.5 rounded-lg flex items-center justify-center hover:bg-surface-elevated transition-colors active-press"
                             title={`Log attempt on #${item.compNumber} for ${climber.display_name}`}
+                            aria-label={`Log attempt on #${item.compNumber} for ${climber.display_name}`}
                           >
                             {isFlash ? (
                               <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md font-mono tabular-nums font-bold text-[11px] bg-amber-500/20 text-amber-300 border border-amber-500/40">
-                                <Zap className="w-2.5 h-2.5 fill-current" />
+                                <Zap className="w-2.5 h-2.5 fill-current" aria-hidden="true" />
                                 <span>{isWinterArea ? '3' : '10'}</span>
                               </span>
                             ) : isSent ? (
                               <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md font-mono tabular-nums font-bold text-[11px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                                <Check className="w-2.5 h-2.5 stroke-[2.5]" />
+                                <Check className="w-2.5 h-2.5 stroke-[2.5]" aria-hidden="true" />
                                 <span>{isWinterArea ? '2' : att.points}</span>
                               </span>
                             ) : isAttempted ? (
@@ -248,30 +259,30 @@ export const CompWallBanner: React.FC<CompWallBannerProps> = ({
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px] bg-sky-500/15 text-sky-300 border border-sky-500/30">
-                                  <Clock className="w-2.5 h-2.5 stroke-[2.5]" />
+                                  <Clock className="w-2.5 h-2.5 stroke-[2.5]" aria-hidden="true" />
                                   <span>{att.attemptCount}t</span>
                                 </span>
                               )
                             ) : (
                               <span className="text-slate-400 font-mono text-[11px]">–</span>
                             )}
-                          </td>
-                        );
-                      })}
+                          </button>
+                        </td>
+                      );
+                    })}
 
-                      {/* View Details */}
-                      <td className="py-2 px-3 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => onOpenDetails(item.boulder)}
-                          className="text-xs font-semibold text-slate-300 hover:text-white px-2 py-1 rounded-lg hover:bg-surface-high transition-colors"
-                        >
-                          View
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
+                    {/* View Details */}
+                    <td className="py-1 px-2 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => onOpenDetails(item.boulder)}
+                        className="min-h-[44px] min-w-[44px] text-xs font-semibold text-slate-300 hover:text-white px-2.5 py-1.5 rounded-lg hover:bg-surface-high transition-colors active-press"
+                      >
+                        View
+                      </button>
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
@@ -280,3 +291,5 @@ export const CompWallBanner: React.FC<CompWallBannerProps> = ({
     </div>
   );
 };
+
+export const CompWallBanner = React.memo(CompWallBannerComponent);
