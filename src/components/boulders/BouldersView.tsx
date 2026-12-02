@@ -5,7 +5,7 @@ import { BoulderCard } from './BoulderCard';
 import { AreaPhotoBanner } from './AreaPhotoBanner';
 import { BoulderFilters, BoulderFiltersState } from './BoulderFilters';
 import { BannerLoadingSkeleton, BouldersLoadingSkeleton } from '../ui';
-import { Attempt, Boulder, GRADES } from '../../types';
+import { Attempt, Boulder, Grade, GRADES } from '../../types';
 import { STORAGE_KEYS, getStorageString } from '../../lib/storage';
 import { computeAreaResetInfoMap } from '../../lib/resetStatus';
 import { calcBoulderReviewSummary, BoulderReviewSummary } from '../../lib/reviews';
@@ -16,6 +16,10 @@ const CompWallBanner = React.lazy(() =>
 );
 
 const EMPTY_ATTEMPTS: Attempt[] = [];
+
+const GRADE_INDEX_MAP: ReadonlyMap<Grade, number> = new Map(
+  GRADES.map((grade, idx) => [grade, idx])
+);
 
 // Persist active filters across tab switches within the same session without bloating App.tsx
 let sessionBoulderFilters: BoulderFiltersState | null = null;
@@ -68,27 +72,28 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
   const { logAttempt, updateAreaPhoto, removeAreaPhoto } = useGymActions();
 
   const activeColor = currentUser?.accent_color || '#F59E0B';
+  const currentUserId = currentUser?.id;
 
   const [boulderFilters, setBoulderFilters] = useState<BoulderFiltersState>(() => {
-    return sessionBoulderFilters ?? createDefaultFilters(currentUser?.id);
+    return sessionBoulderFilters ?? createDefaultFilters(currentUserId);
   });
 
-  const prevUserIdRef = useRef<string | undefined>(currentUser?.id);
+  const prevUserIdRef = useRef<string | undefined>(currentUserId);
 
   // Sync targetClimberId with currentUser when active profile changes
   useEffect(() => {
-    if (currentUser?.id) {
+    if (currentUserId) {
       setBoulderFilters((prev) => {
         if (!prev.targetClimberId || prev.targetClimberId === prevUserIdRef.current) {
-          const next = { ...prev, targetClimberId: currentUser.id };
+          const next = { ...prev, targetClimberId: currentUserId };
           sessionBoulderFilters = next;
           return next;
         }
         return prev;
       });
-      prevUserIdRef.current = currentUser.id;
+      prevUserIdRef.current = currentUserId;
     }
-  }, [currentUser?.id]);
+  }, [currentUserId]);
 
   const handleUpdateFilters = useCallback(
     (updater: (prev: BoulderFiltersState) => BoulderFiltersState) => {
@@ -102,10 +107,10 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
   );
 
   const handleResetFilters = useCallback(() => {
-    const next = createDefaultFilters(currentUser?.id);
+    const next = createDefaultFilters(currentUserId);
     sessionBoulderFilters = next;
     setBoulderFilters(next);
-  }, [currentUser?.id]);
+  }, [currentUserId]);
 
   // Available hold colours and counts for the active area
   const { availableColours, colourCounts } = useMemo(() => {
@@ -124,16 +129,16 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
     };
   }, [orderedActiveBouldersInCurrentArea]);
 
-  // Filter and sort climbs using O(1) Wave 2 attempt indexes
+  // Filter and sort climbs using O(1) Wave 2 attempt indexes and O(1) grade map
   const visibleBoulders = useMemo(() => {
-    const targetId = boulderFilters.targetClimberId || currentUser?.id;
-    const minIdx = boulderFilters.minGrade ? GRADES.indexOf(boulderFilters.minGrade) : -1;
-    const maxIdx = boulderFilters.maxGrade ? GRADES.indexOf(boulderFilters.maxGrade) : -1;
+    const targetId = boulderFilters.targetClimberId || currentUserId;
+    const minIdx = boulderFilters.minGrade ? (GRADE_INDEX_MAP.get(boulderFilters.minGrade) ?? -1) : -1;
+    const maxIdx = boulderFilters.maxGrade ? (GRADE_INDEX_MAP.get(boulderFilters.maxGrade) ?? -1) : -1;
     const selectedColourLower = boulderFilters.selectedColour?.toLowerCase() ?? null;
 
     const filtered = orderedActiveBouldersInCurrentArea.filter((boulder) => {
       if (minIdx !== -1 || maxIdx !== -1) {
-        const boulderGradeIdx = GRADES.indexOf(boulder.grade);
+        const boulderGradeIdx = GRADE_INDEX_MAP.get(boulder.grade) ?? -1;
         if (minIdx !== -1 && boulderGradeIdx < minIdx) return false;
         if (maxIdx !== -1 && boulderGradeIdx > maxIdx) return false;
       }
@@ -187,18 +192,16 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
     }
 
     return [...filtered].sort((a, b) => {
-      if (boulderFilters.sortBy === 'grade-asc') {
-        return GRADES.indexOf(a.grade) - GRADES.indexOf(b.grade);
-      }
-      if (boulderFilters.sortBy === 'grade-desc') {
-        return GRADES.indexOf(b.grade) - GRADES.indexOf(a.grade);
-      }
+      const aIdx = GRADE_INDEX_MAP.get(a.grade) ?? 0;
+      const bIdx = GRADE_INDEX_MAP.get(b.grade) ?? 0;
+      if (boulderFilters.sortBy === 'grade-asc') return aIdx - bIdx;
+      if (boulderFilters.sortBy === 'grade-desc') return bIdx - aIdx;
       return 0;
     });
   }, [
     orderedActiveBouldersInCurrentArea,
     boulderFilters,
-    currentUser?.id,
+    currentUserId,
     attemptsByBoulder,
     attemptsByBoulderUser
   ]);
@@ -259,16 +262,18 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
   return (
     <div className="flex flex-col gap-6 sm:gap-7 animate-in fade-in duration-200">
       {/* Area Header & Info */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between min-w-0">
         <div className="min-w-0">
-          <h1 className="text-xl font-extrabold tracking-tight text-white flex items-center gap-2">
+          <h1 className="font-mono text-xl font-extrabold tracking-tight text-white flex items-center gap-2">
             <span className="truncate">
               {currentArea?.name || `${currentGym?.name || 'Gym'} • All Areas`}
             </span>
           </h1>
           <p className="text-xs text-slate-400 flex items-center gap-2 flex-wrap mt-1">
-            <span className="tabular-nums">
-              {orderedActiveBouldersInCurrentArea.length}{' '}
+            <span>
+              <span className="font-mono tabular-nums text-slate-300">
+                {orderedActiveBouldersInCurrentArea.length}
+              </span>{' '}
               {orderedActiveBouldersInCurrentArea.length === 1 ? 'boulder' : 'boulders'} •{' '}
               {currentArea ? 'Clockwise wall sequence' : 'All wall sectors'}
             </span>
@@ -280,11 +285,14 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
             )}
             {currentAreaResetInfo?.isDueForReset && (
               <span
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300 tabular-nums"
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300"
                 title={`Wall set ${currentAreaResetInfo.weeksOld} weeks ago – sector is due for a reset`}
               >
-                <Clock className="w-3 h-3 text-amber-400 shrink-0" />
-                <span>Reset soon ({currentAreaResetInfo.weeksOld}w)</span>
+                <Clock className="w-3 h-3 text-amber-400 shrink-0" aria-hidden="true" />
+                <span>
+                  Reset soon (
+                  <span className="font-mono tabular-nums">{currentAreaResetInfo.weeksOld}w</span>)
+                </span>
               </span>
             )}
           </p>
@@ -311,7 +319,7 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
             compBoulders={orderedActiveBouldersInCurrentArea}
             attempts={attempts}
             climbers={climbers}
-            currentUserId={currentUser?.id}
+            currentUserId={currentUserId}
             onQuickLog={handleCardQuickLog}
             onOpenDetails={handleCardDetails}
           />
@@ -326,7 +334,7 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
         availableColours={availableColours}
         colourCounts={colourCounts}
         climbers={climbers}
-        currentUserId={currentUser?.id}
+        currentUserId={currentUserId}
         totalBouldersCount={orderedActiveBouldersInCurrentArea.length}
         filteredBouldersCount={visibleBoulders.length}
       />
@@ -350,35 +358,50 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
                   return (
                     <React.Fragment key={boulder.id}>
                       {isNewArea && (
-                        <div className="sticky top-[116px] sm:top-[104px] z-20 -mx-1 px-4 py-2.5 bg-carbon/95 backdrop-blur-md border-y border-white/[0.08] rounded-2xl my-2 flex items-center justify-between shadow-xs">
+                        <div className="sticky top-[116px] sm:top-[104px] z-20 px-4 py-2.5 bg-carbon/95 backdrop-blur-md border-y border-white/[0.08] rounded-2xl my-2 flex items-center justify-between gap-2 shadow-xs">
                           <div className="flex items-center gap-2 min-w-0">
                             <span
                               className="w-2 h-2 rounded-full shrink-0"
                               style={{ backgroundColor: activeColor }}
+                              aria-hidden="true"
                             />
-                            <span className="text-xs font-bold text-slate-200 uppercase tracking-wider truncate">
+                            <span className="font-mono text-xs font-bold text-slate-200 uppercase tracking-wider truncate">
                               {boulderArea?.name || 'Wall Sector'}
                             </span>
                             {sectorResetInfo?.isDueForReset && (
                               <span
-                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300 tabular-nums shrink-0"
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300 shrink-0"
                                 title={`Wall set ${sectorResetInfo.weeksOld} weeks ago – reset soon`}
                               >
-                                <Clock className="w-3 h-3 text-amber-400 shrink-0" />
-                                <span>Reset soon ({sectorResetInfo.weeksOld}w)</span>
+                                <Clock className="w-3 h-3 text-amber-400 shrink-0" aria-hidden="true" />
+                                <span>
+                                  Reset (
+                                  <span className="font-mono tabular-nums">
+                                    {sectorResetInfo.weeksOld}w
+                                  </span>
+                                  )
+                                </span>
                               </span>
                             )}
                           </div>
-                          <span className="text-xs font-medium text-slate-400 tabular-nums shrink-0 ml-2">
-                            {areaBouldersCount} {areaBouldersCount === 1 ? 'climb' : 'climbs'}
+                          <span className="text-xs font-mono font-medium text-slate-400 tabular-nums shrink-0">
+                            {areaBouldersCount}{' '}
+                            <span className="font-sans">
+                              {areaBouldersCount === 1 ? 'climb' : 'climbs'}
+                            </span>
                           </span>
                         </div>
                       )}
                       <BoulderCard
                         boulder={boulder}
                         attempts={attemptsByBoulder.get(boulder.id) || EMPTY_ATTEMPTS}
+                        currentUserAttempt={
+                          currentUserId
+                            ? attemptsByBoulderUser.get(`${boulder.id}:${currentUserId}`)
+                            : undefined
+                        }
                         climbers={climbers}
-                        currentUserId={currentUser?.id}
+                        currentUserId={currentUserId}
                         commentCount={commentsByBoulder.get(boulder.id)?.length || 0}
                         reviewSummary={reviewSummariesByBoulder.get(boulder.id)}
                         onQuickLog={handleCardQuickLog}
@@ -394,8 +417,13 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
                   key={boulder.id}
                   boulder={boulder}
                   attempts={attemptsByBoulder.get(boulder.id) || EMPTY_ATTEMPTS}
+                  currentUserAttempt={
+                    currentUserId
+                      ? attemptsByBoulderUser.get(`${boulder.id}:${currentUserId}`)
+                      : undefined
+                  }
                   climbers={climbers}
-                  currentUserId={currentUser?.id}
+                  currentUserId={currentUserId}
                   commentCount={commentsByBoulder.get(boulder.id)?.length || 0}
                   reviewSummary={reviewSummariesByBoulder.get(boulder.id)}
                   onQuickLog={handleCardQuickLog}
@@ -407,10 +435,12 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
       ) : orderedActiveBouldersInCurrentArea.length > 0 ? (
         <div className="ds-card flex flex-col items-center justify-center p-6 sm:p-8 text-center gap-3 my-4">
           <div className="p-3 bg-surface-elevated rounded-lg" style={{ color: activeColor }}>
-            <Filter className="w-5 h-5" />
+            <Filter className="w-5 h-5" aria-hidden="true" />
           </div>
           <div>
-            <h3 className="text-sm font-bold text-slate-100">No matching boulders found</h3>
+            <h3 className="font-mono text-sm font-bold text-slate-100">
+              No matching boulders found
+            </h3>
             <p className="text-xs text-slate-400 max-w-xs mt-1">
               No climbs matched your filter criteria. Try adjusting your grade range or switching
               status to &quot;All&quot;.
@@ -422,17 +452,17 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
             style={{ backgroundColor: activeColor }}
             className="mt-1 min-h-[44px] flex items-center gap-1.5 px-5 py-2.5 rounded-full text-xs font-bold text-black active-press shadow"
           >
-            <RotateCcw className="w-3.5 h-3.5 stroke-[2.5]" />
+            <RotateCcw className="w-3.5 h-3.5 stroke-[2.5]" aria-hidden="true" />
             <span>Reset All Filters</span>
           </button>
         </div>
       ) : (
         <div className="ds-card flex flex-col items-center justify-center p-6 sm:p-8 text-center gap-3 my-6">
           <div className="p-3 bg-surface-elevated rounded-lg" style={{ color: activeColor }}>
-            <Compass className="w-5 h-5" />
+            <Compass className="w-5 h-5" aria-hidden="true" />
           </div>
           <div>
-            <h3 className="text-sm font-bold text-slate-100">No climbs here yet</h3>
+            <h3 className="font-mono text-sm font-bold text-slate-100">No climbs here yet</h3>
             <p className="text-xs text-slate-400 max-w-xs mt-1">
               Be the first to log a new problem in this sector.
             </p>
@@ -444,7 +474,7 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
               style={{ backgroundColor: activeColor }}
               className="min-h-[44px] flex items-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-bold text-black active-press shadow"
             >
-              <Plus className="w-4 h-4 stroke-[2.5]" />
+              <Plus className="w-4 h-4 stroke-[2.5]" aria-hidden="true" />
               <span>Add Single Climb</span>
             </button>
             <button
@@ -453,7 +483,7 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
               style={{ color: activeColor, borderColor: `${activeColor}50` }}
               className="min-h-[44px] flex items-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-bold bg-surface-elevated hover:bg-surface-high border active-press shadow"
             >
-              <Layers className="w-4 h-4" />
+              <Layers className="w-4 h-4" aria-hidden="true" />
               <span>Bulk Log Wall Set</span>
             </button>
           </div>

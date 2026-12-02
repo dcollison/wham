@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { GymArea } from '../../types';
-import { X, ZoomIn, ZoomOut, Camera, Loader2 } from 'lucide-react';
+import { ZoomIn, ZoomOut, Camera, Loader2 } from 'lucide-react';
+import { ModalShell } from '../ui';
 
-interface AreaPhotoModalProps {
+export interface AreaPhotoModalProps {
   area: GymArea | null;
   isOpen: boolean;
   onClose: () => void;
@@ -11,7 +12,7 @@ interface AreaPhotoModalProps {
   isUploading?: boolean;
 }
 
-export const AreaPhotoModal: React.FC<AreaPhotoModalProps> = ({
+const AreaPhotoModalComponent: React.FC<AreaPhotoModalProps> = ({
   area,
   isOpen,
   onClose,
@@ -20,114 +21,118 @@ export const AreaPhotoModal: React.FC<AreaPhotoModalProps> = ({
   isUploading = false
 }) => {
   const [zoomLevel, setZoomLevel] = useState<number>(1);
+  const isVisible = Boolean(isOpen && area && area.image_url);
 
-  if (!isOpen || !area || !area.image_url) return null;
+  useEffect(() => {
+    if (isVisible) {
+      setZoomLevel(1);
+    }
+  }, [isVisible, area?.image_url]);
 
-  const handleZoomIn = () => setZoomLevel((prev) => Math.min(prev + 0.5, 3));
-  const handleZoomOut = () => setZoomLevel((prev) => Math.max(prev - 0.5, 1));
-  const handleResetZoom = () => setZoomLevel(1);
+  const handleZoomIn = useCallback(() => setZoomLevel((prev) => Math.min(prev + 0.5, 3)), []);
+  const handleZoomOut = useCallback(() => setZoomLevel((prev) => Math.max(prev - 0.5, 1)), []);
+  const handleResetZoom = useCallback(() => setZoomLevel(1), []);
 
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/90 backdrop-blur-md animate-in fade-in duration-200"
-      onClick={onClose}
+  const headerActions = onUploadNewPhoto ? (
+    <label
+      className={`min-w-[44px] min-h-[44px] rounded-xl bg-surface-elevated hover:bg-surface-high text-slate-300 hover:text-white border border-white/[0.08] flex items-center justify-center cursor-pointer transition-colors active-press ${
+        isUploading ? 'opacity-60 pointer-events-none' : ''
+      }`}
+      title="Replace Wall Photo"
+      aria-label="Replace wall photo"
     >
-      <div
-        className="w-full max-w-4xl max-h-[92vh] bg-carbon border border-white/[0.1] rounded-3xl shadow-2xl flex flex-col overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Modal Header */}
-        <div className="flex items-center justify-between p-4 border-b border-white/[0.08] bg-surface gap-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <span
-              className="w-2.5 h-2.5 rounded-full shrink-0"
-              style={{ backgroundColor: activeColor }}
-            />
-            <h3 className="text-sm sm:text-base font-black text-white truncate">
-              {area.name} – Wall Overview
-            </h3>
-          </div>
+      {isUploading ? (
+        <Loader2 className="w-4 h-4 animate-spin motion-reduce:animate-none text-sky-400" />
+      ) : (
+        <Camera className="w-4 h-4" />
+      )}
+      <input
+        type="file"
+        accept="image/*"
+        disabled={isUploading}
+        onChange={onUploadNewPhoto}
+        className="hidden"
+      />
+    </label>
+  ) : undefined;
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {/* Zoom Controls */}
-            <div className="flex items-center bg-surface-elevated rounded-lg border border-white/[0.08] p-0.5">
-              <button
-                type="button"
-                onClick={handleZoomOut}
-                disabled={zoomLevel <= 1}
-                className="p-1.5 rounded-md text-slate-300 hover:text-white disabled:opacity-30 transition-colors"
-                title="Zoom Out"
-              >
-                <ZoomOut className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={handleResetZoom}
-                className="px-2 py-1 text-xs font-mono tabular-nums font-bold text-slate-200 hover:text-white"
-                title="Reset Zoom"
-              >
-                {Math.round(zoomLevel * 100)}%
-              </button>
-              <button
-                type="button"
-                onClick={handleZoomIn}
-                disabled={zoomLevel >= 3}
-                className="p-1.5 rounded-md text-slate-300 hover:text-white disabled:opacity-30 transition-colors"
-                title="Zoom In"
-              >
-                <ZoomIn className="w-4 h-4" />
-              </button>
-            </div>
+  const footer = (
+    <div className="flex items-center justify-between gap-2 flex-wrap">
+      <span className="text-xs text-slate-400">Tap image to zoom</span>
 
-            {onUploadNewPhoto && (
-              <label
-                className={`p-2 rounded-lg bg-surface-elevated hover:bg-surface-high text-slate-300 hover:text-white border border-white/[0.08] cursor-pointer transition-colors ${
-                  isUploading ? 'opacity-60 pointer-events-none' : ''
-                }`}
-                title="Replace Wall Photo"
-              >
-                {isUploading ? <Loader2 className="w-4 h-4 animate-spin text-sky-400" /> : <Camera className="w-4 h-4" />}
-                <input
-                  type="file"
-                  accept="image/*"
-                  disabled={isUploading}
-                  onChange={onUploadNewPhoto}
-                  className="hidden"
-                />
-              </label>
-            )}
-
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-2 rounded-full text-slate-400 hover:text-white hover:bg-surface-high transition-colors"
-              title="Close"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-        </div>
-
-        {/* Zoomable Image Container */}
-        <div className="flex-1 overflow-auto p-2 sm:p-4 flex items-center justify-center min-h-[300px] max-h-[75vh] bg-black/50 select-none">
-          <div
-            className="transition-transform duration-200 flex items-center justify-center origin-center"
-            style={{ transform: `scale(${zoomLevel})` }}
-          >
-            <img
-              src={area.image_url}
-              alt={`${area.name} wall overview`}
-              className="max-h-[68vh] w-auto object-contain rounded-lg shadow-2xl border border-white/[0.08] cursor-zoom-in"
-              onClick={() => (zoomLevel === 1 ? handleZoomIn() : handleResetZoom())}
-            />
-          </div>
-        </div>
-
-        {/* Footer info */}
-        <div className="p-3 border-t border-white/[0.08] bg-surface/80 flex items-center justify-center text-xs text-slate-400">
-          <span>Tap or click image to toggle zoom</span>
-        </div>
+      <div className="flex items-center bg-surface-elevated rounded-xl border border-white/[0.08] p-0.5">
+        <button
+          type="button"
+          onClick={handleZoomOut}
+          disabled={zoomLevel <= 1}
+          aria-label="Zoom out"
+          className="min-w-[44px] min-h-[44px] rounded-lg flex items-center justify-center text-slate-300 hover:text-white disabled:opacity-30 transition-colors active-press"
+          title="Zoom out"
+        >
+          <ZoomOut className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={handleResetZoom}
+          className="min-h-[44px] px-2.5 text-xs font-mono tabular-nums font-bold text-slate-200 hover:text-white transition-colors"
+          title="Reset zoom"
+        >
+          {Math.round(zoomLevel * 100)}%
+        </button>
+        <button
+          type="button"
+          onClick={handleZoomIn}
+          disabled={zoomLevel >= 3}
+          aria-label="Zoom in"
+          className="min-w-[44px] min-h-[44px] rounded-lg flex items-center justify-center text-slate-300 hover:text-white disabled:opacity-30 transition-colors active-press"
+          title="Zoom in"
+        >
+          <ZoomIn className="w-4 h-4" />
+        </button>
       </div>
     </div>
   );
+
+  return (
+    <ModalShell
+      isOpen={isVisible}
+      onClose={onClose}
+      size="lg"
+      placement="responsive"
+      title={area ? `${area.name} – Wall Overview` : 'Wall Overview'}
+      headerIcon={
+        <span
+          className="w-2.5 h-2.5 rounded-full block"
+          style={{ backgroundColor: activeColor }}
+          aria-hidden="true"
+        />
+      }
+      headerActions={headerActions}
+      footer={footer}
+      closeButtonLabel="Close wall overview"
+      panelClassName="bg-carbon border-white/[0.1]"
+      bodyClassName="bg-black/50"
+    >
+      {/* Fixed-height zoomable stage prevents layout shift during lazy decode */}
+      <div className="w-full h-[52dvh] sm:h-[60dvh] overflow-auto p-3 sm:p-4 flex items-center justify-center select-none">
+        <div
+          className="transition-transform duration-200 motion-reduce:transition-none flex items-center justify-center origin-center w-full h-full"
+          style={{ transform: `scale(${zoomLevel})` }}
+        >
+          {area?.image_url && (
+            <img
+              src={area.image_url}
+              alt={`${area.name} wall overview`}
+              loading="lazy"
+              decoding="async"
+              className="max-h-full max-w-full w-auto h-auto object-contain rounded-lg shadow-2xl border border-white/[0.08] cursor-zoom-in"
+              onClick={() => (zoomLevel === 1 ? handleZoomIn() : handleResetZoom())}
+            />
+          )}
+        </div>
+      </div>
+    </ModalShell>
+  );
 };
+
+export const AreaPhotoModal = React.memo(AreaPhotoModalComponent);
