@@ -1,3 +1,5 @@
+import type { CSSProperties } from 'react';
+
 export type Grade =
   | 'VB'
   | 'V0'
@@ -27,7 +29,17 @@ export const GRADES: Grade[] = [
   'V10+'
 ];
 
+const GRADE_SET: ReadonlySet<string> = new Set<string>(GRADES);
+
+export function isGrade(value: unknown): value is Grade {
+  return typeof value === 'string' && GRADE_SET.has(value);
+}
+
 export type AttemptStatus = 'flashed' | 'sent' | 'attempted';
+
+export function isAttemptStatus(value: unknown): value is AttemptStatus {
+  return value === 'flashed' || value === 'sent' || value === 'attempted';
+}
 
 /**
  * Automatically determine attempt status from whether it was sent and the number of tries:
@@ -67,6 +79,13 @@ export interface GymArea {
   created_at?: string;
 }
 
+export interface AdjacentBoulderRef {
+  hold_colour: string;
+  grade: Grade;
+  is_comp?: boolean;
+  comp_number?: number;
+}
+
 export interface Boulder {
   id: string;
   gym_id: string;
@@ -85,8 +104,8 @@ export interface Boulder {
   comp_number?: number;
   // Computed / joined fields for convenient UI usage
   display_order?: number;
-  adjacent_prev?: { hold_colour: string; grade: Grade; is_comp?: boolean; comp_number?: number } | null;
-  adjacent_next?: { hold_colour: string; grade: Grade; is_comp?: boolean; comp_number?: number } | null;
+  adjacent_prev?: AdjacentBoulderRef | null;
+  adjacent_next?: AdjacentBoulderRef | null;
 }
 
 export interface BulkAddBoulderItem {
@@ -171,6 +190,21 @@ export type ReviewRating = 'good' | 'ok' | 'rough';
 export type SmileyRating = ReviewRating; // alias for backwards compatibility
 export type GradeOpinion = 'soft' | 'fair' | 'hard';
 
+export function isReviewRating(value: unknown): value is ReviewRating {
+  return value === 'good' || value === 'ok' || value === 'rough';
+}
+
+export function isGradeOpinion(value: unknown): value is GradeOpinion {
+  return value === 'soft' || value === 'fair' || value === 'hard';
+}
+
+export interface ClimberCustomization {
+  display_name?: string;
+  avatar_icon?: string | null;
+  accent_color?: string | null;
+  avatar_url?: string | null;
+}
+
 export interface BoulderReview {
   id: string;
   boulder_id: string;
@@ -183,6 +217,31 @@ export interface BoulderReview {
   profile?: Profile;
 }
 
+export type HoldColorName =
+  | 'Yellow'
+  | 'Green'
+  | 'Orange'
+  | 'Blue'
+  | 'Purple'
+  | 'Red'
+  | 'Pink'
+  | 'Black'
+  | 'White'
+  | 'Bee';
+
+export const HOLD_COLOR_NAMES: HoldColorName[] = [
+  'Yellow',
+  'Green',
+  'Orange',
+  'Blue',
+  'Purple',
+  'Red',
+  'Pink',
+  'Black',
+  'White',
+  'Bee'
+];
+
 export interface HoldColorConfig {
   name: string;
   bgClass: string;
@@ -191,6 +250,15 @@ export interface HoldColorConfig {
   hex: string;
   isBee?: boolean;
   isStriped?: boolean;
+}
+
+export interface HoldCardStyle {
+  accentBarBackground: string;
+  gradientBackground: string;
+  borderLeftColor: string;
+  badgeBackground: string;
+  badgeBorderColor: string;
+  hex: string;
 }
 
 export const HOLD_COLORS: Record<string, HoldColorConfig> = {
@@ -222,6 +290,10 @@ export const LEGACY_HOLD_COLOR_MAP: Record<string, string> = {
   wood: 'Orange'
 };
 
+const CANONICAL_HOLD_COLOR_LOOKUP: ReadonlyMap<string, string> = new Map(
+  Object.keys(HOLD_COLORS).map((name) => [name.toLowerCase(), name])
+);
+
 /**
  * Normalize a hold colour name, mapping removed legacy colours (Mint -> Green, Wood -> Orange)
  * and canonicalizing casing for active hold colours.
@@ -231,18 +303,18 @@ export function normalizeHoldColor(colorName: string | null | undefined): string
   const trimmed = colorName.trim();
   if (!trimmed) return 'Yellow';
   const lower = trimmed.toLowerCase();
-  if (LEGACY_HOLD_COLOR_MAP[lower]) {
-    return LEGACY_HOLD_COLOR_MAP[lower];
+  const legacyTarget = LEGACY_HOLD_COLOR_MAP[lower];
+  if (legacyTarget) {
+    return legacyTarget;
   }
-  const canonical = Object.keys(HOLD_COLORS).find((c) => c.toLowerCase() === lower);
-  return canonical || trimmed;
+  return CANONICAL_HOLD_COLOR_LOOKUP.get(lower) || trimmed;
 }
 
 /**
  * Helper to get CSS style for a hold color swatch (dot/circle/pill).
  * Handles special hold colors like Bee (split into one yellow area and one black area, no stripes).
  */
-export function getHoldSwatchStyle(colorName: string): React.CSSProperties {
+export function getHoldSwatchStyle(colorName: string | null | undefined): CSSProperties {
   const normalized = normalizeHoldColor(colorName);
   const isBee = normalized.toLowerCase() === 'bee';
   if (isBee) {
@@ -261,14 +333,7 @@ export function getHoldSwatchStyle(colorName: string): React.CSSProperties {
 /**
  * Helper to get card background/border styling for a hold.
  */
-export function getHoldCardStyle(colorName: string): {
-  accentBarBackground: string;
-  gradientBackground: string;
-  borderLeftColor: string;
-  badgeBackground: string;
-  badgeBorderColor: string;
-  hex: string;
-} {
+export function getHoldCardStyle(colorName: string | null | undefined): HoldCardStyle {
   const normalized = normalizeHoldColor(colorName);
   const isBee = normalized.toLowerCase() === 'bee';
   if (isBee) {
@@ -333,36 +398,66 @@ export const CLIMBER_ACCENT_PALETTE: ClimberColorConfig[] = [
 
 export const CLIMBER_COLORS = CLIMBER_ACCENT_PALETTE;
 
+const getSafePaletteEntry = (rawIndex: number): ClimberColorConfig => {
+  const len = CLIMBER_ACCENT_PALETTE.length;
+  const safeIndex = Number.isFinite(rawIndex) ? ((Math.trunc(rawIndex) % len) + len) % len : 0;
+  return CLIMBER_ACCENT_PALETTE[safeIndex];
+};
+
 export const getClimberColor = (
   climberOrIndex: Profile | number | undefined,
   indexFallback = 0
 ): ClimberColorConfig => {
   if (typeof climberOrIndex === 'object' && climberOrIndex !== null) {
     const profile = climberOrIndex;
-    if (profile.accent_color) {
+    const accentHex = profile.accent_color?.trim();
+    if (accentHex) {
+      const normalizedAccent = accentHex.toLowerCase();
       const match = CLIMBER_ACCENT_PALETTE.find(
-        (c) => c.hex.toLowerCase() === profile.accent_color!.toLowerCase()
+        (c) => c.hex.toLowerCase() === normalizedAccent
       );
       if (match) return match;
       return {
         name: 'Custom',
         bg: 'bg-amber-400',
         text: 'text-amber-400',
-        hex: profile.accent_color,
+        hex: accentHex,
         border: 'border-amber-400',
         ring: 'ring-amber-400',
         badgeBg: 'bg-amber-400/20'
       };
     }
-    return CLIMBER_ACCENT_PALETTE[indexFallback % CLIMBER_ACCENT_PALETTE.length];
+    return getSafePaletteEntry(indexFallback);
   }
 
   const idx = typeof climberOrIndex === 'number' ? climberOrIndex : indexFallback;
-  return CLIMBER_ACCENT_PALETTE[idx % CLIMBER_ACCENT_PALETTE.length];
+  return getSafePaletteEntry(idx);
 };
 
+export type ClimberIconId =
+  | 'zap'
+  | 'flame'
+  | 'mountain'
+  | 'crown'
+  | 'target'
+  | 'rocket'
+  | 'trophy'
+  | 'skull'
+  | 'compass'
+  | 'sparkles'
+  | 'heart'
+  | 'shield'
+  | 'star'
+  | 'award'
+  | 'coffee'
+  | 'footprints'
+  | 'smile'
+  | 'activity'
+  | 'anchor'
+  | 'eye';
+
 export interface ClimberIconOption {
-  id: string;
+  id: ClimberIconId;
   name: string;
 }
 
