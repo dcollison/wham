@@ -75,21 +75,18 @@ export function useAuthSync({
         return;
       }
 
-      setLoading(true);
-
       if (isSupabaseConfigured && supabase) {
         const client = supabase;
         try {
-          const {
-            data: { session }
-          } = await client.auth.getSession();
+          // Run auth session check and profiles query in parallel (eliminates sequential startup waterfall)
+          const [sessionRes, profilesRes] = await Promise.all([
+            client.auth.getSession(),
+            client.from('profiles').select('*').order('display_name')
+          ]);
           if (!isMounted) return;
 
-          const { data: remoteProfiles, error: profileErr } = await client
-            .from('profiles')
-            .select('*')
-            .order('display_name');
-          if (!isMounted) return;
+          const session = sessionRes.data.session;
+          const { data: remoteProfiles, error: profileErr } = profilesRes;
 
           if (!profileErr && remoteProfiles && remoteProfiles.length > 0) {
             remoteProfiles.forEach((rp) => {

@@ -74,7 +74,7 @@ export const SendFeedItemCard: React.FC<SendFeedItemCardProps> = React.memo(
             {/* Row 2: Boulder details (position, hold badge, area) */}
             <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-1 min-w-0">
               <span className="font-mono tabular-nums text-[11px] text-slate-400 font-semibold shrink-0">
-                #{boulder.comp_number ?? Math.round(boulder.position_order)}
+                #{boulder.comp_number ?? boulder.display_order ?? Math.round(boulder.position_order)}
               </span>
               <HoldBadge
                 color={boulder.hold_colour}

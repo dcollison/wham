@@ -1,6 +1,11 @@
 import { useEffect } from 'react';
-import type { RealtimeChannel } from '@supabase/supabase-js';
-import { supabase, isSupabaseConfigured, isDemoRequested } from '../../lib/supabase';
+import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js';
+import {
+  supabase,
+  isSupabaseConfigured,
+  isDemoRequested,
+  fetchAllRows
+} from '../../lib/supabase';
 import {
   LEGACY_HOLD_COLOR_MAP,
   type Attempt,
@@ -25,11 +30,17 @@ import {
   hydrateOfflineSeedData,
   mergeRemoteAttemptsWithPending,
   mergeRemoteReviewsWithPending,
-  normalizeBoulders
+  normalizeBoulders,
+  persistAttemptsCache
 } from './hydration';
 import { usePendingQueueFlush } from './pendingQueue';
 import { subscribeGymRealtimeChannel } from './realtimeChannel';
-import type { GymChannelRef, GymStateRef, GymStateSetters } from './types';
+import type {
+  GymChannelRef,
+  GymMutationVersionRef,
+  GymStateRef,
+  GymStateSetters
+} from './types';
 
 interface UseGymRealtimeSyncParams {
   isDemoMode: boolean;
@@ -37,6 +48,58 @@ interface UseGymRealtimeSyncParams {
   stateRef: GymStateRef;
   setters: GymStateSetters;
   channelRef: GymChannelRef;
+  attemptMutationVersionRef: GymMutationVersionRef;
+}
+
+const POLL_INTERVAL_MS = 60000;
+const REFRESH_COOLDOWN_MS = 5000;
+
+function fetchAllBoulders(client: SupabaseClient) {
+  return fetchAllRows<Boulder>((from, to) =>
+    client
+      .from('boulders')
+      .select('*')
+      .order('position_order', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to)
+  );
+}
+
+/**
+ * Fetches every attempt row across pages of 1,000 without joining `profiles(*)`
+ * (profiles are attached in O(1) from `climbersById`, halving payload size and
+ * preventing Supabase's 1,000-row cap from silently dropping newer logs).
+ */
+function fetchAllAttempts(client: SupabaseClient) {
+  return fetchAllRows<Attempt>((from, to) =>
+    client
+      .from('attempts')
+      .select('*')
+      .order('id', { ascending: true })
+      .range(from, to)
+  );
+}
+
+function fetchAllComments(client: SupabaseClient) {
+  return fetchAllRows<Comment>((from, to) =>
+    client
+      .from('comments')
+      .select('*')
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to)
+  );
+}
+
+function fetchAllReviews(client: SupabaseClient) {
+  return fetchAllRows<BoulderReview>((from, to) =>
+    client
+      .from('boulder_reviews')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, to)
+  );
 }
 
 export function useGymRealtimeSync({
@@ -44,7 +107,8 @@ export function useGymRealtimeSync({
   isNetworkGated,
   stateRef,
   setters,
-  channelRef
+  channelRef,
+  attemptMutationVersionRef
 }: UseGymRealtimeSyncParams): { flushPendingQueue: () => Promise<void> } {
   const flushPendingQueue = usePendingQueueFlush({ isDemoMode, isNetworkGated, stateRef });
 
@@ -78,35 +142,28 @@ export function useGymRealtimeSync({
         setters.setLoading(false);
         return;
       }
-      try {
+
+      const hasCachedData =
+        stateRef.current.gyms.length > 0 && stateRef.current.boulders.length > 0;
+      if (!hasCachedData) {
         setters.setLoading(true);
-        const [
-          gymsRes,
-          areasRes,
-          bouldersRes,
-          attemptsRes,
-          commentsRes,
-          featureRequestsRes,
-          reviewsRes,
-          snapshotsRes
-        ] = await Promise.all([
-          client.from('gyms').select('*').order('name'),
-          client.from('gym_areas').select('*').order('gym_id').order('sort_order').order('id'),
-          client.from('boulders').select('*').order('position_order'),
-          client.from('attempts').select('*, profile:profiles(*)'),
+      }
+
+      const fetchStartMutationVersion = attemptMutationVersionRef.current;
+
+      try {
+        // Kick off secondary queries immediately in parallel without blocking Phase 1 paint
+        const secondaryPromise = Promise.all([
+          fetchAllComments(client).catch(() => ({ data: null, error: { message: 'comments failed' } })),
           client
-            .from('comments')
-            .select('*, profile:profiles(*)')
-            .order('created_at', { ascending: true }),
-          client.from('feature_requests').select('*').order('created_at', { ascending: false }),
-          client
-            .from('boulder_reviews')
-            .select('*, profile:profiles(*)')
+            .from('feature_requests')
+            .select('*')
             .order('created_at', { ascending: false })
             .then(
               (res) => res,
               () => ({ data: null, error: true })
             ),
+          fetchAllReviews(client).catch(() => ({ data: null, error: { message: 'reviews failed' } })),
           client
             .from('safety_snapshots')
             .select('id, created_at, user_id, boulder_count, attempt_count, climber_count, reason')
@@ -116,6 +173,14 @@ export function useGymRealtimeSync({
               (res) => res,
               () => ({ data: null, error: true })
             )
+        ]);
+
+        // Phase 1: critical-path data needed for Boulders & Winter Series screens
+        const [gymsRes, areasRes, bouldersRes, attemptsRes] = await Promise.all([
+          client.from('gyms').select('*').order('name'),
+          client.from('gym_areas').select('*').order('gym_id').order('sort_order').order('id'),
+          fetchAllBoulders(client),
+          fetchAllAttempts(client)
         ]);
 
         if (!isMounted) return;
@@ -158,7 +223,7 @@ export function useGymRealtimeSync({
         let missingWinterBoulders: Boulder[] = [];
         if (!bouldersRes.error && Array.isArray(bouldersRes.data)) {
           const legacyMigrations = new Map<string, string[]>();
-          for (const rawBoulder of bouldersRes.data as Boulder[]) {
+          for (const rawBoulder of bouldersRes.data) {
             const lowerColour = rawBoulder.hold_colour?.trim().toLowerCase();
             const mappedTarget = lowerColour ? LEGACY_HOLD_COLOR_MAP[lowerColour] : undefined;
             if (mappedTarget) {
@@ -177,7 +242,7 @@ export function useGymRealtimeSync({
             );
           }
 
-          const normalizedRemoteBoulders = normalizeBoulders(bouldersRes.data as Boulder[]);
+          const normalizedRemoteBoulders = normalizeBoulders(bouldersRes.data);
           const cachedBoulders = normalizeBoulders(
             getStorageJson<Boulder[]>(STORAGE_KEYS.BOULDERS, [])
           );
@@ -206,37 +271,50 @@ export function useGymRealtimeSync({
           );
         }
 
-        if (!attemptsRes.error && Array.isArray(attemptsRes.data)) {
-          setters.setAttempts(
-            mergeRemoteAttemptsWithPending(
-              attemptsRes.data as Attempt[],
-              stateRef.current.climbersById
-            )
+        if (
+          !attemptsRes.error &&
+          Array.isArray(attemptsRes.data) &&
+          fetchStartMutationVersion === attemptMutationVersionRef.current
+        ) {
+          const mergedAttempts = mergeRemoteAttemptsWithPending(
+            attemptsRes.data,
+            stateRef.current.climbersById
           );
+          setters.setAttempts(mergedAttempts);
+          persistAttemptsCache(mergedAttempts);
         }
+
+        // Unlock primary UI & attach Realtime as soon as Phase 1 finishes
+        setters.setLoading(false);
+        void flushPendingQueue();
+        channel = subscribeGymRealtimeChannel({ client, stateRef, setters, channelRef });
+
+        // Phase 2: apply non-blocking secondary data
+        const [commentsRes, featureRequestsRes, reviewsRes, snapshotsRes] = await secondaryPromise;
+        if (!isMounted) return;
 
         if (!commentsRes.error && Array.isArray(commentsRes.data)) {
           const climbersById = stateRef.current.climbersById;
           setters.setComments(
-            (commentsRes.data as Comment[]).map((c) => {
+            commentsRes.data.map((c) => {
               const author = climbersById.get(c.user_id);
               return author ? { ...c, profile: author } : c;
             })
           );
         }
 
-        if (reviewsRes && !reviewsRes.error && Array.isArray(reviewsRes.data)) {
-          const mergedReviews = mergeRemoteReviewsWithPending(
-            reviewsRes.data as BoulderReview[],
-            stateRef.current.climbersById
-          );
+        if (!reviewsRes.error && Array.isArray(reviewsRes.data)) {
+          const climbersById = stateRef.current.climbersById;
+          const enrichedReviews = reviewsRes.data.map((r) => {
+            const author = climbersById.get(r.user_id);
+            return author ? { ...r, profile: author } : r;
+          });
+          const mergedReviews = mergeRemoteReviewsWithPending(enrichedReviews, climbersById);
           setters.setReviews(mergedReviews);
           setStorageJson(STORAGE_KEYS.REVIEWS, mergedReviews);
         }
 
-        void flushPendingQueue();
-
-        if (!featureRequestsRes.error && Array.isArray(featureRequestsRes.data)) {
+        if (featureRequestsRes && !featureRequestsRes.error && Array.isArray(featureRequestsRes.data)) {
           const cleaned = cleanFeatureRequests(featureRequestsRes.data as FeatureRequest[]);
           setters.setFeatureRequests(cleaned);
           setStorageJson(STORAGE_KEYS.FEATURE_REQUESTS, cleaned);
@@ -265,8 +343,6 @@ export function useGymRealtimeSync({
           }));
           setters.setSnapshots((prev) => mergeSnapshotMetas(prev, cloudMetas));
         }
-
-        channel = subscribeGymRealtimeChannel({ client, stateRef, setters, channelRef });
       } catch (err) {
         console.error('Error fetching Supabase data:', err);
         if (
@@ -290,26 +366,46 @@ export function useGymRealtimeSync({
         supabase?.removeChannel(channel);
       }
     };
-  }, [isDemoMode, isNetworkGated, flushPendingQueue, setters, stateRef, channelRef]);
+  }, [
+    isDemoMode,
+    isNetworkGated,
+    flushPendingQueue,
+    setters,
+    stateRef,
+    channelRef,
+    attemptMutationVersionRef
+  ]);
 
-  // Multi-device sync: poll every 25s and re-fetch on window focus / tab visibility
+  // Multi-device safety sync: poll every 60s (when visible) & refresh on return to tab (cooldown-guarded)
   useEffect(() => {
     const client = supabase;
     if (isNetworkGated || !isSupabaseConfigured || !client || isDemoMode || isDemoRequested()) {
       return;
     }
 
-    const refreshData = async () => {
+    let isRefreshing = false;
+    let lastRefreshAt = Date.now();
+
+    const refreshData = async (force = false) => {
+      if (isRefreshing) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (!force && now - lastRefreshAt < REFRESH_COOLDOWN_MS) return;
+
+      isRefreshing = true;
+      lastRefreshAt = now;
+      const pollStartMutationVersion = attemptMutationVersionRef.current;
+
       try {
         const [bouldersRes, areasRes, attRes, commRes] = await Promise.all([
-          client.from('boulders').select('*').order('position_order'),
+          fetchAllBoulders(client),
           client.from('gym_areas').select('*').order('gym_id').order('sort_order').order('id'),
-          client.from('attempts').select('*, profile:profiles(*)'),
-          client.from('comments').select('*, profile:profiles(*)')
+          fetchAllAttempts(client),
+          fetchAllComments(client)
         ]);
 
         if (!bouldersRes.error && Array.isArray(bouldersRes.data)) {
-          const normalizedRemote = normalizeBoulders(bouldersRes.data as Boulder[]);
+          const normalizedRemote = normalizeBoulders(bouldersRes.data);
           setters.setBoulders((prev) => {
             const merged = normalizeBoulders(
               mergeWinterSeriesBoulders(normalizedRemote, new Date(), prev)
@@ -376,9 +472,14 @@ export function useGymRealtimeSync({
           });
         }
 
-        if (!attRes.error && Array.isArray(attRes.data)) {
+        // Skip overwriting attempts if a local logAttempt/deleteAttempt ran while this poll was in flight
+        if (
+          !attRes.error &&
+          Array.isArray(attRes.data) &&
+          pollStartMutationVersion === attemptMutationVersionRef.current
+        ) {
           const merged = mergeRemoteAttemptsWithPending(
-            attRes.data as Attempt[],
+            attRes.data,
             stateRef.current.climbersById
           );
           setters.setAttempts((prev) => {
@@ -394,14 +495,14 @@ export function useGymRealtimeSync({
                   p.logged_at === merged[i].logged_at
               );
             if (unchanged) return prev;
-            setStorageJson(STORAGE_KEYS.ATTEMPTS, merged);
+            persistAttemptsCache(merged);
             return merged;
           });
         }
 
         if (!commRes.error && Array.isArray(commRes.data)) {
           const climbersById = stateRef.current.climbersById;
-          const enriched = (commRes.data as Comment[]).map((inc) => {
+          const enriched = commRes.data.map((inc) => {
             const author = climbersById.get(inc.user_id);
             return { ...inc, profile: author || inc.profile };
           });
@@ -423,23 +524,28 @@ export function useGymRealtimeSync({
         }
       } catch (err) {
         console.warn('Silent sync poll warning:', err);
+      } finally {
+        isRefreshing = false;
       }
     };
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') void refreshData();
     };
+    const handleFocus = () => {
+      void refreshData();
+    };
 
-    window.addEventListener('focus', refreshData);
+    window.addEventListener('focus', handleFocus);
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    const interval = setInterval(refreshData, 25000);
+    const interval = setInterval(() => void refreshData(true), POLL_INTERVAL_MS);
 
     return () => {
-      window.removeEventListener('focus', refreshData);
+      window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       clearInterval(interval);
     };
-  }, [isDemoMode, isNetworkGated, setters, stateRef]);
+  }, [isDemoMode, isNetworkGated, setters, stateRef, attemptMutationVersionRef]);
 
   return { flushPendingQueue };
 }

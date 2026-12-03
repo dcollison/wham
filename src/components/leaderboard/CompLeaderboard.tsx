@@ -16,7 +16,7 @@ export interface CompLeaderboardProps {
   initialMonthKey?: string;
   initialMode?: 'winter_series' | 'monthly_comp';
   currentUserId?: string;
-  onSelectBoulder?: (boulder: Boulder) => void;
+  onSelectBoulder?: (boulder: Boulder, navList?: Boulder[]) => void;
   onLogAttempt?: (params: LogAttemptParams) => Promise<void>;
   onDeleteAttempt?: (boulderId: string, userId?: string) => Promise<void>;
   showGymSelector?: boolean;

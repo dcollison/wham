@@ -235,3 +235,40 @@ export async function withTimeout<T = unknown>(
     }
   }
 }
+
+/**
+ * Fetches all rows from a PostgREST table query in pages of `pageSize` (default 1000)
+ * so tables exceeding Supabase's default 1,000-row API cap (e.g. `attempts`, `boulders`)
+ * are never silently truncated.
+ *
+ * Callers MUST pass a query with deterministic ordering (e.g. `.order('id', { ascending: true })`
+ * as a final tie-breaker) so rows cannot shift across page boundaries.
+ */
+export async function fetchAllRows<T>(
+  buildQuery: (
+    from: number,
+    to: number
+  ) => PromiseLike<{ data: T[] | null; error: { message?: string } | null }>,
+  pageSize = 1000
+): Promise<{ data: T[] | null; error: { message?: string } | null }> {
+  const allRows: T[] = [];
+  let from = 0;
+
+  while (true) {
+    const to = from + pageSize - 1;
+    const { data, error } = await buildQuery(from, to);
+    if (error) {
+      return { data: allRows.length > 0 ? allRows : null, error };
+    }
+    if (!Array.isArray(data) || data.length === 0) {
+      break;
+    }
+    allRows.push(...data);
+    if (data.length < pageSize) {
+      break;
+    }
+    from += pageSize;
+  }
+
+  return { data: allRows, error: null };
+}

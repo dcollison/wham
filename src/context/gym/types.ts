@@ -87,6 +87,7 @@ export interface SyncSnapshotsResult {
 export interface GymIndexes {
   bouldersById: Map<string, Boulder>;
   bouldersByArea: Map<string, Boulder[]>;
+  displayOrderByBoulderId: Map<string, number>;
   areasById: Map<string, GymArea>;
   areasByGym: Map<string, GymArea[]>;
   attemptsByBoulder: Map<string, Attempt[]>;
@@ -199,3 +200,4 @@ export interface GymStateSetters {
 
 export type GymStateRef = MutableRefObject<GymStateSnapshot>;
 export type GymChannelRef = MutableRefObject<RealtimeChannel | null>;
+export type GymMutationVersionRef = MutableRefObject<number>;

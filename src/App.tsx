@@ -11,18 +11,34 @@ import { Boulder } from './types';
 import { STORAGE_KEYS, getStorageString, setStorageString } from './lib/storage';
 import { getAreaResetInfo } from './lib/resetStatus';
 
-// Lazy-loaded secondary tab views (excluded from initial Boulders paint)
-const CrewFeedView = React.lazy(() => import('./components/feed/CrewFeedView').then((m) => ({ default: m.CrewFeedView })));
-const CompLeaderboard = React.lazy(() => import('./components/leaderboard/CompLeaderboard').then((m) => ({ default: m.CompLeaderboard })));
-const StatsDashboard = React.lazy(() => import('./components/stats/StatsDashboard').then((m) => ({ default: m.StatsDashboard })));
-const CircleView = React.lazy(() => import('./components/settings/CircleView').then((m) => ({ default: m.CircleView })));
+// Chunk loaders (reused by React.lazy + idle/touch prefetching so tab switches & QuickLog feel instant)
+const loadCrewFeedView = () => import('./components/feed/CrewFeedView').then((m) => ({ default: m.CrewFeedView }));
+const loadCompLeaderboard = () => import('./components/leaderboard/CompLeaderboard').then((m) => ({ default: m.CompLeaderboard }));
+const loadStatsDashboard = () => import('./components/stats/StatsDashboard').then((m) => ({ default: m.StatsDashboard }));
+const loadCircleView = () => import('./components/settings/CircleView').then((m) => ({ default: m.CircleView }));
+const loadQuickLogModal = () => import('./components/boulders/QuickLogModal').then((m) => ({ default: m.QuickLogModal }));
+const loadBoulderDetailModal = () => import('./components/boulders/BoulderDetailModal').then((m) => ({ default: m.BoulderDetailModal }));
+const loadAddBoulderModal = () => import('./components/boulders/AddBoulderModal').then((m) => ({ default: m.AddBoulderModal }));
+const loadBulkAddBouldersModal = () => import('./components/boulders/BulkAddBouldersModal').then((m) => ({ default: m.BulkAddBouldersModal }));
+const loadAreaResetModal = () => import('./components/boulders/AreaResetModal').then((m) => ({ default: m.AreaResetModal }));
 
-// Lazy-loaded modals (mounted & fetched only when opened)
-const QuickLogModal = React.lazy(() => import('./components/boulders/QuickLogModal').then((m) => ({ default: m.QuickLogModal })));
-const BoulderDetailModal = React.lazy(() => import('./components/boulders/BoulderDetailModal').then((m) => ({ default: m.BoulderDetailModal })));
-const AddBoulderModal = React.lazy(() => import('./components/boulders/AddBoulderModal').then((m) => ({ default: m.AddBoulderModal })));
-const BulkAddBouldersModal = React.lazy(() => import('./components/boulders/BulkAddBouldersModal').then((m) => ({ default: m.BulkAddBouldersModal })));
-const AreaResetModal = React.lazy(() => import('./components/boulders/AreaResetModal').then((m) => ({ default: m.AreaResetModal })));
+const CrewFeedView = React.lazy(loadCrewFeedView);
+const CompLeaderboard = React.lazy(loadCompLeaderboard);
+const StatsDashboard = React.lazy(loadStatsDashboard);
+const CircleView = React.lazy(loadCircleView);
+
+const QuickLogModal = React.lazy(loadQuickLogModal);
+const BoulderDetailModal = React.lazy(loadBoulderDetailModal);
+const AddBoulderModal = React.lazy(loadAddBoulderModal);
+const BulkAddBouldersModal = React.lazy(loadBulkAddBouldersModal);
+const AreaResetModal = React.lazy(loadAreaResetModal);
+
+const TAB_PREFETCHERS: Partial<Record<import('./hooks/useHashRoute').AppTab, () => Promise<unknown>>> = {
+  beta: loadCrewFeedView,
+  comp: loadCompLeaderboard,
+  stats: loadStatsDashboard,
+  settings: loadCircleView
+};
 
 const EMPTY_BOULDERS: Boulder[] = [];
 
@@ -84,6 +100,45 @@ export function App() {
     setLastViewedFeedTime(now);
     setStorageString(STORAGE_KEYS.LAST_VIEWED_FEED, now);
   }, [currentTab]);
+
+  // Quietly prefetch hot modal & tab chunks after first paint so tapping Comp/QuickLog/Stats is instant
+  useEffect(() => {
+    if (!isPasscodeUnlocked || typeof window === 'undefined') return;
+    let cancelled = false;
+    const prefetchHotChunks = () => {
+      if (cancelled) return;
+      void loadQuickLogModal();
+      void loadCompLeaderboard();
+      void loadBoulderDetailModal();
+      setTimeout(() => {
+        if (cancelled) return;
+        void loadCrewFeedView();
+        void loadStatsDashboard();
+        void loadCircleView();
+      }, 1500);
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const idleId = w.requestIdleCallback(prefetchHotChunks, { timeout: 1200 });
+      return () => {
+        cancelled = true;
+        w.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timer = setTimeout(prefetchHotChunks, 800);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isPasscodeUnlocked]);
+
+  const handlePrefetchTab = useCallback((tab: import('./hooks/useHashRoute').AppTab) => {
+    const loader = TAB_PREFETCHERS[tab];
+    if (loader) void loader();
+  }, []);
 
   const unreadFeedCommentsCount = useMemo(() => {
     if (!lastViewedFeedTime) return 0;
@@ -266,7 +321,12 @@ export function App() {
         onAddNewClimber={() => { setHasChosenClimber(true); navigateToSettings('crew'); }}
       />
 
-      <Navigation currentTab={currentTab} onSelectTab={navigateToTab} unreadCommentsCount={unreadFeedCommentsCount} />
+      <Navigation
+        currentTab={currentTab}
+        onSelectTab={navigateToTab}
+        onPrefetchTab={handlePrefetchTab}
+        unreadCommentsCount={unreadFeedCommentsCount}
+      />
     </div>
   );
 }

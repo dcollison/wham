@@ -1,3 +1,6 @@
+import { fetchAllRows } from '../src/lib/supabase';
+import { buildBoulderIndexes } from '../src/context/gym/indexes';
+import { stripAttemptProfiles } from '../src/context/gym/hydration';
 import {
   GRADE_BASE_POINTS,
   FLASH_BONUS_MULTIPLIER,
@@ -392,3 +395,55 @@ const wsTieAttempts: Attempt[] = [
 const wsTieStandings = computeWinterRoundStandings(r1Boulders, wsTieAttempts, [alex, dale], true);
 assert(wsTieStandings[0].climber.id === alex.id && wsTieStandings[0].rank === 1 && wsTieStandings[1].rank === 2, 'Winter Series fewest attempts on tops tie-breaker mismatch');
 console.log('✓ Comp wall & Winter Series empty inputs, archived filters, and deep tie-breakers verified');
+
+// --- 9. Regression Tests: >1,000-row Pagination, display_order Indexing & Cache Stripping ---
+async function runRegressionTests() {
+  console.log('--- 9. Testing >1,000-row Pagination, display_order Consistency & Cache Stripping ---');
+
+  // 9A: fetchAllRows retrieves all 2,350 rows across 3 pages (never truncated at 1,000)
+  const syntheticRows = Array.from({ length: 2350 }, (_, i) => ({ id: `att-${i + 1}` }));
+  let pageCalls = 0;
+  const pagedRes = await fetchAllRows<{ id: string }>(async (from, to) => {
+    pageCalls += 1;
+    return { data: syntheticRows.slice(from, to + 1), error: null };
+  }, 1000);
+  assert(!pagedRes.error && pagedRes.data?.length === 2350, `Expected 2350 paginated rows, got ${pagedRes.data?.length}`);
+  assert(pageCalls === 3, `Expected 3 page queries for 2350 rows, got ${pageCalls}`);
+  assert(pagedRes.data![1022].id === 'att-1023', 'Row #1023 must be preserved');
+
+  // 9B: Exact multiple of pageSize (2000 rows) terminates cleanly
+  const exactRows = Array.from({ length: 2000 }, (_, i) => ({ id: `row-${i + 1}` }));
+  const exactRes = await fetchAllRows<{ id: string }>(async (from, to) => ({
+    data: exactRows.slice(from, to + 1),
+    error: null
+  }), 1000);
+  assert(!exactRes.error && exactRes.data?.length === 2000, `Expected 2000 rows on exact page boundary, got ${exactRes.data?.length}`);
+
+  // 9C: buildBoulderIndexes assigns clockwise 1-based display_order even when position_order has gaps/archived climbs
+  const gappedBoulders: Boulder[] = [
+    { id: 'b-arch', gym_id: 'g1', area_id: 'a1', hold_colour: 'Red', grade: 'V2', position_order: 1, notes: null, image_url: null, date_added: '2026-10-01', is_archived: true },
+    { id: 'b-first-active', gym_id: 'g1', area_id: 'a1', hold_colour: 'Blue', grade: 'V3', position_order: 8, notes: null, image_url: null, date_added: '2026-11-01', is_archived: false },
+    { id: 'b-mid-insert', gym_id: 'g1', area_id: 'a1', hold_colour: 'Black', grade: 'V4', position_order: 8.5, notes: null, image_url: null, date_added: '2026-11-02', is_archived: false },
+    { id: 'b-third-active', gym_id: 'g1', area_id: 'a1', hold_colour: 'Pink', grade: 'V2', position_order: 15, notes: null, image_url: null, date_added: '2026-11-03', is_archived: false }
+  ];
+  const { bouldersById, displayOrderByBoulderId } = buildBoulderIndexes(gappedBoulders);
+  assert(displayOrderByBoulderId.get('b-first-active') === 1 && bouldersById.get('b-first-active')?.display_order === 1, 'First active climb with position_order=8 must get display_order=1');
+  assert(displayOrderByBoulderId.get('b-mid-insert') === 2 && bouldersById.get('b-mid-insert')?.display_order === 2, 'Midpoint climb with position_order=8.5 must get display_order=2');
+  assert(displayOrderByBoulderId.get('b-third-active') === 3 && bouldersById.get('b-third-active')?.display_order === 3, 'Third active climb with position_order=15 must get display_order=3');
+  assert(displayOrderByBoulderId.get('b-arch') === undefined, 'Archived climb should not receive active display_order');
+
+  // 9D: stripAttemptProfiles strips nested profile without mutating input
+  const rawWithProfile: Attempt[] = [
+    { id: 'a1', boulder_id: 'b1', user_id: alex.id, status: 'flashed', attempt_count: 1, logged_at: '2026-12-03T10:00:00Z', profile: alex }
+  ];
+  const stripped = stripAttemptProfiles(rawWithProfile);
+  assert(stripped[0].profile === undefined, 'Stripped attempt must omit profile');
+  assert(rawWithProfile[0].profile === alex, 'Original attempt must not be mutated');
+
+  console.log('✓ Pagination (>1,000 rows), display_order consistency, and cache stripping verified');
+}
+
+runRegressionTests().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

@@ -42,7 +42,7 @@ export interface WinterSeriesViewProps {
   areas: GymArea[];
   onLogAttempt: (params: LogAttemptParams) => Promise<void>;
   onDeleteAttempt: (boulderId: string, userId?: string) => Promise<void>;
-  onSelectBoulder?: (boulder: Boulder) => void;
+  onSelectBoulder?: (boulder: Boulder, navList?: Boulder[]) => void;
 }
 
 const TOP_PTS = WINTER_SERIES_POINTS_CONFIG.top;
@@ -232,6 +232,12 @@ export const WinterSeriesView: React.FC<WinterSeriesViewProps> = ({
     [attempts, handleSelectRound]
   );
   const handlePreviewSheet = useCallback(() => setUnlockUpcomingPreview(true), []);
+  const handleSelectRoundBoulder = useCallback(
+    (boulder: Boulder) => {
+      onSelectBoulder?.(boulder, roundBoulders);
+    },
+    [onSelectBoulder, roundBoulders]
+  );
 
   const showScoreSheet = currentRound.status !== 'upcoming' || unlockUpcomingPreview;
 
@@ -291,7 +297,7 @@ export const WinterSeriesView: React.FC<WinterSeriesViewProps> = ({
                 onSelectFilter={setScoreFilter}
                 onSelectLayout={setSheetLayout}
                 onToggleScore={handleToggleScore}
-                onSelectBoulder={onSelectBoulder}
+                onSelectBoulder={onSelectBoulder ? handleSelectRoundBoulder : undefined}
               />
             </>
           )}

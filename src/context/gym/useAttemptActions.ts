@@ -12,20 +12,28 @@ import { isWinterSeriesBoulderId } from '../../lib/winterSeries';
 import { fireAttemptConfetti } from './confetti';
 import { ensureWinterBoulderInSupabase } from './hydration';
 import { makeAttemptUserKey } from './indexes';
-import type { GymStateRef, GymStateSetters } from './types';
+import type { GymMutationVersionRef, GymStateRef, GymStateSetters } from './types';
 
 interface UseAttemptActionsParams {
   stateRef: GymStateRef;
   setters: GymStateSetters;
+  attemptMutationVersionRef: GymMutationVersionRef;
 }
 
-export function useAttemptActions({ stateRef, setters }: UseAttemptActionsParams) {
+export function useAttemptActions({
+  stateRef,
+  setters,
+  attemptMutationVersionRef
+}: UseAttemptActionsParams) {
   // Log or update an attempt (Flash, Send, Attempt) — supports shared-device crew logging
   const logAttempt = useCallback(
     async ({ boulderId, status, attemptCount, loggedAt, userId }: LogAttemptParams) => {
       const { currentUser, climbersById, indexes } = stateRef.current;
       const targetUserId = userId || currentUser?.id;
       if (!targetUserId) return;
+
+      // Mark local mutation version so any earlier in-flight poll cannot overwrite this write
+      attemptMutationVersionRef.current += 1;
 
       const targetClimber =
         climbersById.get(targetUserId) ||
@@ -55,9 +63,7 @@ export function useAttemptActions({ stateRef, setters }: UseAttemptActionsParams
         const filtered = prev.filter(
           (a) => !(a.boulder_id === boulderId && a.user_id === targetUserId)
         );
-        const updated = [...filtered, newAttempt];
-        setStorageJson(STORAGE_KEYS.ATTEMPTS, updated);
-        return updated;
+        return [...filtered, newAttempt];
       });
 
       const pendingDeletes = getStorageJson<PendingDelete[]>(STORAGE_KEYS.PENDING_DELETES, []);
@@ -139,7 +145,7 @@ export function useAttemptActions({ stateRef, setters }: UseAttemptActionsParams
           });
       }
     },
-    [setters, stateRef]
+    [setters, stateRef, attemptMutationVersionRef]
   );
 
   const deleteAttempt = useCallback(
@@ -147,13 +153,11 @@ export function useAttemptActions({ stateRef, setters }: UseAttemptActionsParams
       const targetUserId = userId || stateRef.current.currentUser?.id;
       if (!targetUserId) return;
 
-      setters.setAttempts((prev) => {
-        const filtered = prev.filter(
-          (a) => !(a.boulder_id === boulderId && a.user_id === targetUserId)
-        );
-        setStorageJson(STORAGE_KEYS.ATTEMPTS, filtered);
-        return filtered;
-      });
+      attemptMutationVersionRef.current += 1;
+
+      setters.setAttempts((prev) =>
+        prev.filter((a) => !(a.boulder_id === boulderId && a.user_id === targetUserId))
+      );
 
       const pendingAttempts = getStorageJson<PendingAttempt[]>(STORAGE_KEYS.PENDING_ATTEMPTS, []);
       setStorageJson(
@@ -204,7 +208,7 @@ export function useAttemptActions({ stateRef, setters }: UseAttemptActionsParams
           });
       }
     },
-    [setters, stateRef]
+    [setters, stateRef, attemptMutationVersionRef]
   );
 
   const addComment = useCallback(
@@ -279,7 +283,7 @@ export function useAttemptActions({ stateRef, setters }: UseAttemptActionsParams
         }
       }
     },
-    [setters, stateRef]
+    [setters, stateRef, attemptMutationVersionRef]
   );
 
   const deleteComment = useCallback(
@@ -306,7 +310,7 @@ export function useAttemptActions({ stateRef, setters }: UseAttemptActionsParams
         }
       }
     },
-    [setters, stateRef]
+    [setters, stateRef, attemptMutationVersionRef]
   );
 
   return useMemo(

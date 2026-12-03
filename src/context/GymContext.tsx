@@ -30,6 +30,7 @@ import {
 } from '../lib/storage';
 import { useAuth } from './AuthContext';
 import {
+  persistAttemptsCache,
   readInitialAreas,
   readInitialAttempts,
   readInitialBoulders,
@@ -43,7 +44,11 @@ import {
   EMPTY_ATTEMPTS,
   EMPTY_COMMENTS,
   EMPTY_REVIEWS,
-  buildGymIndexes,
+  buildAreaIndexes,
+  buildAttemptIndexes,
+  buildBoulderIndexes,
+  buildCommentIndexes,
+  buildReviewIndexes,
   computeOrderedActiveBoulders,
   makeAttemptUserKey
 } from './gym/indexes';
@@ -111,10 +116,14 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
   );
   const [reviews, setReviews] = useState<BoulderReview[]>(readInitialReviews);
   const [snapshots, setSnapshots] = useState<LocalSnapshotMeta[]>(() => getLocalSnapshotsMeta());
-  const [loading, setLoading] = useState<boolean>(true);
+  // If localStorage already has cached gyms & boulders, render immediately with 0ms loading block
+  const [loading, setLoading] = useState<boolean>(
+    () => !(gyms.length > 0 && boulders.length > 0)
+  );
   const [showArchived, setShowArchived] = useState<boolean>(false);
 
   const channelRef = useRef<RealtimeChannel | null>(null);
+  const attemptMutationVersionRef = useRef<number>(0);
 
   // Passcode gate status detection
   const [isUnlocked, setIsUnlocked] = useState<boolean>(() => {
@@ -135,13 +144,29 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
 
   const isNetworkGated = isLocked || !isUnlocked;
 
-  // Memoized O(1) lookup Maps
+  // Granular memoized O(1) lookup Maps so attempt logs never re-sort boulders or areas
+  const areaIndexes = useMemo(() => buildAreaIndexes(areas), [areas]);
+  const boulderIndexes = useMemo(() => buildBoulderIndexes(boulders), [boulders]);
+  const attemptIndexes = useMemo(() => buildAttemptIndexes(attempts), [attempts]);
+  const commentsByBoulder = useMemo(() => buildCommentIndexes(comments), [comments]);
+  const reviewsByBoulder = useMemo(() => buildReviewIndexes(reviews), [reviews]);
+
   const indexes = useMemo<GymIndexes>(
-    () => buildGymIndexes({ areas, boulders, attempts, comments, reviews }),
-    [areas, boulders, attempts, comments, reviews]
+    () => ({
+      bouldersById: boulderIndexes.bouldersById,
+      bouldersByArea: boulderIndexes.bouldersByArea,
+      displayOrderByBoulderId: boulderIndexes.displayOrderByBoulderId,
+      areasById: areaIndexes.areasById,
+      areasByGym: areaIndexes.areasByGym,
+      attemptsByBoulder: attemptIndexes.attemptsByBoulder,
+      attemptsByBoulderUser: attemptIndexes.attemptsByBoulderUser,
+      commentsByBoulder,
+      reviewsByBoulder
+    }),
+    [areaIndexes, boulderIndexes, attemptIndexes, commentsByBoulder, reviewsByBoulder]
   );
 
-  // Clockwise-ordered active boulders in current area (or across current gym)
+  // Clockwise-ordered active boulders in current area (independent of attempt/comment/review churn)
   const orderedActiveBouldersInCurrentArea = useMemo(
     () =>
       computeOrderedActiveBoulders({
@@ -149,9 +174,17 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
         currentArea,
         showArchived,
         boulders,
-        indexes
+        bouldersByArea: boulderIndexes.bouldersByArea,
+        areasByGym: areaIndexes.areasByGym
       }),
-    [currentGym, currentArea, showArchived, boulders, indexes]
+    [
+      currentGym,
+      currentArea,
+      showArchived,
+      boulders,
+      boulderIndexes.bouldersByArea,
+      areaIndexes.areasByGym
+    ]
   );
 
   // Synchronized latest-state snapshot for zero-churn action callbacks
@@ -261,28 +294,39 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
     isNetworkGated,
     stateRef,
     setters,
-    channelRef
+    channelRef,
+    attemptMutationVersionRef
   });
 
-  // Persist to localStorage after initial hydration completes
+  // Deferred localStorage persistence so rapid taps never block the main thread with repeated 400kB+ JSON.stringify
   useEffect(() => {
-    if (!loading && gyms.length > 0) setStorageJson(STORAGE_KEYS.GYMS, gyms);
+    if (loading || gyms.length === 0) return;
+    const id = setTimeout(() => setStorageJson(STORAGE_KEYS.GYMS, gyms), 250);
+    return () => clearTimeout(id);
   }, [gyms, loading]);
 
   useEffect(() => {
-    if (!loading && areas.length > 0) setStorageJson(STORAGE_KEYS.AREAS, areas);
+    if (loading || areas.length === 0) return;
+    const id = setTimeout(() => setStorageJson(STORAGE_KEYS.AREAS, areas), 250);
+    return () => clearTimeout(id);
   }, [areas, loading]);
 
   useEffect(() => {
-    if (!loading && boulders.length > 0) setStorageJson(STORAGE_KEYS.BOULDERS, boulders);
+    if (loading || boulders.length === 0) return;
+    const id = setTimeout(() => setStorageJson(STORAGE_KEYS.BOULDERS, boulders), 350);
+    return () => clearTimeout(id);
   }, [boulders, loading]);
 
   useEffect(() => {
-    if (!loading) setStorageJson(STORAGE_KEYS.ATTEMPTS, attempts);
+    if (loading) return;
+    const id = setTimeout(() => persistAttemptsCache(attempts), 350);
+    return () => clearTimeout(id);
   }, [attempts, loading]);
 
   useEffect(() => {
-    if (!loading) setStorageJson(STORAGE_KEYS.COMMENTS, comments);
+    if (loading) return;
+    const id = setTimeout(() => setStorageJson(STORAGE_KEYS.COMMENTS, comments), 250);
+    return () => clearTimeout(id);
   }, [comments, loading]);
 
   // Composed domain action hooks (all callbacks referentially stable)
@@ -307,7 +351,8 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
 
   const attemptActions = useAttemptActions({
     stateRef,
-    setters
+    setters,
+    attemptMutationVersionRef
   });
 
   const reviewActions = useReviewActions({

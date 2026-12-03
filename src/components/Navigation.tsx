@@ -6,6 +6,7 @@ import { AppTab } from '../hooks/useHashRoute';
 export interface NavigationProps {
   currentTab: AppTab;
   onSelectTab: (tab: AppTab) => void;
+  onPrefetchTab?: (tab: AppTab) => void;
   unreadCommentsCount?: number;
 }
 
@@ -20,6 +21,7 @@ interface TabItem {
 const NavigationComponent: React.FC<NavigationProps> = ({
   currentTab,
   onSelectTab,
+  onPrefetchTab,
   unreadCommentsCount = 0
 }) => {
   const { currentUser } = useAuthState();
@@ -50,6 +52,8 @@ const NavigationComponent: React.FC<NavigationProps> = ({
               href={tab.hash}
               aria-current={isActive ? 'page' : undefined}
               aria-label={hasUnread ? `${tab.label}, ${tab.badge} unread` : tab.label}
+              onPointerEnter={() => onPrefetchTab?.(tab.id)}
+              onTouchStart={() => onPrefetchTab?.(tab.id)}
               onClick={(e) => {
                 e.preventDefault();
                 onSelectTab(tab.id);

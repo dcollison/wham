@@ -83,6 +83,7 @@ export const QuickLogModal: React.FC<QuickLogModalProps> = ({
 
   const submittingRef = useRef(false);
   const savedToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const initializedFormKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     return () => {
@@ -90,13 +91,18 @@ export const QuickLogModal: React.FC<QuickLogModalProps> = ({
     };
   }, []);
 
+  // Only reset selectedUserId when opening the modal or when an explicit target user changes
+  // (never reset on realtime `climbers` updates while logging for a crewmate)
   useEffect(() => {
     if (isOpen) {
       setSelectedUserId(initialTargetUserId || currentUserId || climbers[0]?.id || '');
       setJustSavedName(null);
       setConfirmingClear(false);
+    } else {
+      initializedFormKeyRef.current = null;
     }
-  }, [isOpen, initialTargetUserId, currentUserId, climbers]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, initialTargetUserId, currentUserId]);
 
   const selectedClimber =
     climbersById.get(selectedUserId) || climbers.find((c) => c.id === selectedUserId) || climbers[0];
@@ -136,7 +142,14 @@ export const QuickLogModal: React.FC<QuickLogModalProps> = ({
     ? boulderReviews.find((r) => r.user_id === selectedClimber.id)
     : undefined;
 
+  // Initialize form inputs only when switching boulder/climber or reopening modal
+  // so background polls/realtime sync never overwrite in-progress attempt edits
   useEffect(() => {
+    if (!isOpen || !boulder) return;
+    const formKey = `${boulder.id}:${selectedUserId}`;
+    if (initializedFormKeyRef.current === formKey) return;
+    initializedFormKeyRef.current = formKey;
+
     if (selectedAttempt) {
       const sent = selectedAttempt.status === 'flashed' || selectedAttempt.status === 'sent';
       setIsSent(sent);

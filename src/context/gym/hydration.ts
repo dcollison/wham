@@ -55,6 +55,29 @@ export const normalizeBoulder = (boulder: Boulder): Boulder => {
 
 export const normalizeBoulders = (list: Boulder[]): Boulder[] => list.map(normalizeBoulder);
 
+/**
+ * Strips redundant nested `profile` objects before persisting attempts to localStorage,
+ * cutting cache size & synchronous JSON.stringify cost nearly in half (profiles are
+ * re-attached in O(1) from `climbersById` in memory).
+ */
+export function stripAttemptProfiles(attempts: readonly Attempt[]): Attempt[] {
+  const stripped = new Array<Attempt>(attempts.length);
+  for (let i = 0; i < attempts.length; i++) {
+    const a = attempts[i];
+    if (a.profile !== undefined) {
+      const { profile: _ignored, ...rest } = a;
+      stripped[i] = rest;
+    } else {
+      stripped[i] = a;
+    }
+  }
+  return stripped;
+}
+
+export function persistAttemptsCache(attempts: readonly Attempt[]): void {
+  setStorageJson(STORAGE_KEYS.ATTEMPTS, stripAttemptProfiles(attempts));
+}
+
 export function cleanFeatureRequests(
   requests: FeatureRequest[],
   seedFeatureRequests?: readonly FeatureRequest[]
