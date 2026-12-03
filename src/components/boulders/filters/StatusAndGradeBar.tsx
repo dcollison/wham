@@ -219,7 +219,7 @@ const StatusAndGradeBarComponent: React.FC<StatusAndGradeBarProps> = ({
                 ? 'bg-rose-500/20 text-rose-200 border-rose-400/50 shadow-xs'
                 : 'bg-surface/80 text-slate-300 border-rose-500/25 hover:text-white hover:border-rose-400/45'
             }`}
-            title="Your active projects on walls 5+ weeks old before setters strip them"
+            title="Your active projects on walls 8+ weeks old before setters strip them"
           >
             <Flame
               className={`w-3.5 h-3.5 shrink-0 ${
@@ -227,7 +227,7 @@ const StatusAndGradeBarComponent: React.FC<StatusAndGradeBarProps> = ({
               }`}
               aria-hidden="true"
             />
-            <span>Last Chance (5w+)</span>
+            <span>Last Chance (8w+)</span>
             <span
               className={`font-mono tabular-nums text-[11px] font-extrabold px-1.5 py-0.5 rounded-full leading-none ${
                 statusFilter === 'last-chance'

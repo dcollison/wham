@@ -132,8 +132,14 @@ console.log('--- 1. Testing Elo Unlock Smart Targets ---');
     makeBoulder({ id: 'excl-comp-area', area_id: 'area-comp', grade: 'V5', position_order: 1 }),
     // Excluded: V4 (below V5 target)
     makeBoulder({ id: 'excl-v4', area_id: 'area-topout', grade: 'V4', position_order: 2 }),
-    // Other gym V6
-    makeBoulder({ id: 'bond-v6', gym_id: 'gym-bond', area_id: 'area-bond', grade: 'V6', position_order: 1 })
+    // Excluded when exact V5s exist: Hub V6 project & V7/V8 (unfeasible stretch)
+    makeBoulder({ id: 'hub-v6-proj', area_id: 'area-prow', grade: 'V6', position_order: 9 }),
+    makeBoulder({ id: 'hub-v7', area_id: 'area-prow', grade: 'V7', position_order: 10 }),
+    makeBoulder({ id: 'hub-v8', area_id: 'area-prow', grade: 'V8', position_order: 11 }),
+    // Other gym V6 (+1 fallback if all V5s are sent)
+    makeBoulder({ id: 'bond-v6', gym_id: 'gym-bond', area_id: 'area-bond', grade: 'V6', position_order: 1 }),
+    // Other gym V7 (+2 grade — never feasible for V5 unlock)
+    makeBoulder({ id: 'bond-v7', gym_id: 'gym-bond', area_id: 'area-bond', grade: 'V7', position_order: 2 })
   ];
 
   const attempts: Attempt[] = [
@@ -143,8 +149,9 @@ console.log('--- 1. Testing Elo Unlock Smart Targets ---');
     makeAttempt('a4', 'sent-v4-2', 'u1', 'flashed', 1, 5),
     makeAttempt('a5', 'sent-v4-3', 'u1', 'flashed', 1, 6),
     makeAttempt('a6', 'sent-v4-4', 'u1', 'flashed', 1, 7),
-    // u1 is projecting target-slab
+    // u1 is projecting target-slab (V5) and also tried hub-v6-proj (V6)
     makeAttempt('a7', 'target-slab', 'u1', 'attempted', 3, 2),
+    makeAttempt('a10', 'hub-v6-proj', 'u1', 'attempted', 2, 1),
     // 2 crewmates sent target-prow
     makeAttempt('a8', 'target-prow', 'u2', 'sent', 2, 2),
     makeAttempt('a9', 'target-prow', 'u3', 'flashed', 1, 2)
@@ -171,8 +178,13 @@ console.log('--- 1. Testing Elo Unlock Smart Targets ---');
     unlock!.wallSummary === '3 unsent V5s at The Hub',
     `Unexpected wallSummary: "${unlock!.wallSummary}"`
   );
-  assert(unlock!.suggestedClimbs.length === 3, `Expected 3 Hub V5s, got ${unlock!.suggestedClimbs.length}`);
-  assert(unlock!.totalMatchingAllGyms === 4, `Expected 4 total across all gyms, got ${unlock!.totalMatchingAllGyms}`);
+  assert(unlock!.targetMinGrade === 'V5' && unlock!.targetMaxGrade === 'V5', 'Expected feasible grade cap V5..V5 when unsent V5s exist');
+  assert(unlock!.suggestedClimbs.length === 3, `Expected 3 Hub V5s (no V6/V7/V8), got ${unlock!.suggestedClimbs.length}`);
+  assert(
+    unlock!.suggestedClimbs.every((c) => c.boulder.grade === 'V5'),
+    'Must not suggest V6/V7/V8 when unsent V5s exist'
+  );
+  assert(unlock!.totalMatchingAllGyms === 3, `Expected 3 exact V5 matches across all gyms, got ${unlock!.totalMatchingAllGyms}`);
 
   // Active project should be prioritized first, then crew-sent V5, then untouched V5
   assert(
@@ -192,20 +204,24 @@ console.log('--- 1. Testing Elo Unlock Smart Targets ---');
     `Expected clockwise displayOrder 7 for target-prow, got ${unlock!.suggestedClimbs[1].displayOrder}`
   );
 
-  // Cross-gym fallback when current gym has no unsent V5+
+  // Fallback when ZERO unsent V5s exist anywhere: falls back to at most +1 grade (V6), NEVER V7/V8
   const fallbackUnlock = computeEloUnlockTarget({
     userId: 'u1',
     attempts,
-    boulders: wallBoulders.filter((b) => !b.id.startsWith('target-')),
+    boulders: wallBoulders.filter((b) => !b.id.startsWith('target-') && b.id !== 'hub-v6-proj'),
     areas: TEST_AREAS,
     gyms: TEST_GYMS,
     currentGymId: 'gym-hub',
     now: NOW
   });
-  assert(fallbackUnlock !== null, 'Expected cross-gym fallback unlock target');
+  assert(fallbackUnlock !== null, 'Expected cross-gym +1 grade fallback unlock target');
   assert(fallbackUnlock!.matchingGymId === 'gym-bond', 'Expected fallback to gym-bond');
   assert(
-    fallbackUnlock!.wallSummary === '1 unsent V5+ at Bond',
+    fallbackUnlock!.targetMaxGrade === 'V6' && fallbackUnlock!.suggestedClimbs.length === 1,
+    `Expected only 1 V6 (+1 fallback, excluding V7/V8), got ${fallbackUnlock!.suggestedClimbs.length}`
+  );
+  assert(
+    fallbackUnlock!.wallSummary === '1 unsent V6 at Bond',
     `Unexpected fallback wallSummary: "${fallbackUnlock!.wallSummary}"`
   );
 
@@ -379,42 +395,42 @@ console.log('--- 2. Testing Crew-Sent, You Haven\'t ---');
 }
 
 // ============================================================================
-// 3. LAST CHANCE BEFORE RESET (5+ WEEKS = 35+ DAYS)
+// 3. LAST CHANCE BEFORE RESET (8+ WEEKS = 56+ DAYS)
 // ============================================================================
-console.log('--- 3. Testing Last Chance Before Reset (5w+ walls) ---');
+console.log('--- 3. Testing Last Chance Before Reset (8w+ walls) ---');
 
 {
-  assert(LAST_CHANCE_THRESHOLD_DAYS === 35, 'Last chance threshold must be 35 days (5 weeks)');
+  assert(LAST_CHANCE_THRESHOLD_DAYS === 56, 'Last chance threshold must be 56 days (8 weeks)');
 
   const boulders: Boulder[] = [
-    // Area prow: oldest climb is 34 days old (below 5w!)
-    makeBoulder({ id: 'lc-34d', area_id: 'area-prow', date_added: daysAgoDate(34), position_order: 1 }),
-    // Area slab: oldest climb is EXACTLY 35 days old (5w boundary!)
-    makeBoulder({ id: 'lc-35d', area_id: 'area-slab', date_added: daysAgoDate(35), position_order: 1 }),
-    // Newer climb on same 35d wall (inherits sector age 35d because wall resets as a whole)
-    makeBoulder({ id: 'lc-35d-newer', area_id: 'area-slab', date_added: daysAgoDate(5), position_order: 2 }),
-    // Area topout: 48 days old (6w+)
-    makeBoulder({ id: 'lc-48d', area_id: 'area-topout', date_added: daysAgoDate(48), position_order: 1 }),
-    // Archived on 48d wall
-    makeBoulder({ id: 'lc-arch', area_id: 'area-topout', date_added: daysAgoDate(48), position_order: 2, is_archived: true }),
-    // Sent on 48d wall (not a project)
-    makeBoulder({ id: 'lc-sent', area_id: 'area-topout', date_added: daysAgoDate(48), position_order: 3 })
+    // Area prow: oldest climb is 55 days old (below 8w!)
+    makeBoulder({ id: 'lc-55d', area_id: 'area-prow', date_added: daysAgoDate(55), position_order: 1 }),
+    // Area slab: oldest climb is EXACTLY 56 days old (8w boundary!)
+    makeBoulder({ id: 'lc-56d', area_id: 'area-slab', date_added: daysAgoDate(56), position_order: 1 }),
+    // Newer climb on same 56d wall (inherits sector age 56d because wall resets as a whole)
+    makeBoulder({ id: 'lc-56d-newer', area_id: 'area-slab', date_added: daysAgoDate(5), position_order: 2 }),
+    // Area topout: 68 days old (9w+)
+    makeBoulder({ id: 'lc-68d', area_id: 'area-topout', date_added: daysAgoDate(68), position_order: 1 }),
+    // Archived on 68d wall
+    makeBoulder({ id: 'lc-arch', area_id: 'area-topout', date_added: daysAgoDate(68), position_order: 2, is_archived: true }),
+    // Sent on 68d wall (not a project)
+    makeBoulder({ id: 'lc-sent', area_id: 'area-topout', date_added: daysAgoDate(68), position_order: 3 })
   ];
 
   const resetMap = computeAreaResetInfoMap(boulders, NOW_MS);
   const attempts: Attempt[] = [
-    makeAttempt('la1', 'lc-34d', 'u1', 'attempted', 3, 2),
-    makeAttempt('la2', 'lc-35d', 'u1', 'attempted', 2, 2),
-    makeAttempt('la3', 'lc-35d-newer', 'u1', 'attempted', 5, 1),
-    makeAttempt('la4', 'lc-48d', 'u1', 'attempted', 4, 3),
+    makeAttempt('la1', 'lc-55d', 'u1', 'attempted', 3, 2),
+    makeAttempt('la2', 'lc-56d', 'u1', 'attempted', 2, 2),
+    makeAttempt('la3', 'lc-56d-newer', 'u1', 'attempted', 5, 1),
+    makeAttempt('la4', 'lc-68d', 'u1', 'attempted', 4, 3),
     makeAttempt('la5', 'lc-arch', 'u1', 'attempted', 4, 3),
     makeAttempt('la6', 'lc-sent', 'u1', 'sent', 3, 3)
   ];
 
-  assert(!isLastChanceProject(boulders[0], attempts[0], resetMap, NOW_MS), '34-day wall must NOT be last chance');
-  assert(isLastChanceProject(boulders[1], attempts[1], resetMap, NOW_MS), '35-day wall project MUST be last chance');
-  assert(isLastChanceProject(boulders[2], attempts[2], resetMap, NOW_MS), 'Project on 35-day wall sector MUST inherit sector age');
-  assert(isLastChanceProject(boulders[3], attempts[3], resetMap, NOW_MS), '48-day wall project MUST be last chance');
+  assert(!isLastChanceProject(boulders[0], attempts[0], resetMap, NOW_MS), '55-day wall must NOT be last chance');
+  assert(isLastChanceProject(boulders[1], attempts[1], resetMap, NOW_MS), '56-day wall project MUST be last chance');
+  assert(isLastChanceProject(boulders[2], attempts[2], resetMap, NOW_MS), 'Project on 56-day wall sector MUST inherit sector age');
+  assert(isLastChanceProject(boulders[3], attempts[3], resetMap, NOW_MS), '68-day wall project MUST be last chance');
   assert(!isLastChanceProject(boulders[4], attempts[4], resetMap, NOW_MS), 'Archived project must NOT be last chance');
   assert(!isLastChanceProject(boulders[5], attempts[5], resetMap, NOW_MS), 'Sent climb must NOT be last chance');
   assert(!isLastChanceProject(boulders[3], undefined, resetMap, NOW_MS), 'Untried climb must NOT be last chance');
@@ -431,12 +447,12 @@ console.log('--- 3. Testing Last Chance Before Reset (5w+ walls) ---');
   });
 
   assert(lastChanceList.length === 3, `Expected 3 last-chance projects, got ${lastChanceList.length}`);
-  // Oldest wall (48d) first, then 35d wall sorted by attempts descending (5 tries before 2 tries)
-  assert(lastChanceList[0].boulder.id === 'lc-48d' && lastChanceList[0].wallWeeksOld === 6, 'Oldest 48d wall must come first');
-  assert(lastChanceList[1].boulder.id === 'lc-35d-newer', 'Higher-attempt project on 35d wall should come second');
-  assert(lastChanceList[2].boulder.id === 'lc-35d', 'Lower-attempt project on 35d wall should come third');
+  // Oldest wall (68d) first, then 56d wall sorted by attempts descending (5 tries before 2 tries)
+  assert(lastChanceList[0].boulder.id === 'lc-68d' && lastChanceList[0].wallWeeksOld === 9, 'Oldest 68d wall must come first');
+  assert(lastChanceList[1].boulder.id === 'lc-56d-newer', 'Higher-attempt project on 56d wall should come second');
+  assert(lastChanceList[2].boulder.id === 'lc-56d', 'Lower-attempt project on 56d wall should come third');
 
-  console.log('✓ Last Chance Before Reset (34d/35d boundary, sector age, status filter, sort) verified');
+  console.log('✓ Last Chance Before Reset (55d/56d boundary, sector age, status filter, sort) verified');
 }
 
 // ============================================================================

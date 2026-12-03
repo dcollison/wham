@@ -16,8 +16,8 @@ import { isWinterSeriesAreaId } from './winterSeries';
 /** Minimum number of OTHER crewmates who sent a climb to trigger peer-pressure target. */
 export const CREW_PRESSURE_MIN_SENDS = 2;
 
-/** Walls 5+ weeks (35 days) old surface active projects as "Last Chance Before Reset". */
-export const LAST_CHANCE_THRESHOLD_DAYS = 35;
+/** Walls 8+ weeks (56 days) old surface active projects as "Last Chance Before Reset". */
+export const LAST_CHANCE_THRESHOLD_DAYS = 56;
 
 export interface SmartTargetBoulder {
   boulder: Boulder;
@@ -39,6 +39,8 @@ export interface EloUnlockTarget {
   currentLevel: EloDemarcation;
   nextLevel: EloDemarcation;
   targetMinGrade: Grade;
+  /** Upper feasible grade bound for wall suggestions & Filter handoff (exact target grade when available, else at most +1). */
+  targetMaxGrade: Grade;
   targetGradeLabel: string;
   depthNeeded: number;
   pointsNeeded: number;
@@ -108,7 +110,7 @@ export function getWallAgeForBoulder(
 
 /**
  * True when an active boulder is an active project (`status === 'attempted'`)
- * on a wall 5+ weeks (35+ days) old.
+ * on a wall 8+ weeks (56+ days) old.
  */
 export function isLastChanceProject(
   boulder: Pick<Boulder, 'area_id' | 'date_added' | 'is_archived'>,
@@ -293,7 +295,8 @@ export function computeEloUnlockTarget(
   const areaResetInfoMap =
     params.areaResetInfoMap ?? computeAreaResetInfoMap(boulders as Boulder[], nowMs);
 
-  const allMatches: SmartTargetBoulder[] = [];
+  const exactMatches: SmartTargetBoulder[] = [];
+  const stretchMatches: SmartTargetBoulder[] = [];
 
   for (let i = 0; i < boulders.length; i++) {
     const b = boulders[i];
@@ -302,38 +305,45 @@ export function computeEloUnlockTarget(
     if (area?.is_comp_wall || isWinterSeriesAreaId(b.area_id)) continue;
 
     const gradeIdx = getGradeIndex(b.grade);
-    if (gradeIdx < minGradeIdx) continue;
+    // Keep targets realistic: prefer exact target grade (e.g. V4 for Solid V4),
+    // and only fall back to +1 grade (e.g. V5) if zero unsent target-grade climbs exist.
+    // Never suggest +2 or harder climbs (V6/V7/V8+ for a V4 unlock).
+    if (gradeIdx < minGradeIdx || gradeIdx > minGradeIdx + 1) continue;
 
     const bAttempts = attemptsByBoulder.get(b.id) ?? [];
     const userAttempt = resolveUserAttemptForBoulder(bAttempts, userId);
     if (userAttempt && isSendStatus(userAttempt.status)) continue;
 
-    allMatches.push(
-      buildSmartTargetItem({
-        boulder: b,
-        userId,
-        userAttempt,
-        attemptsForBoulder: bAttempts,
-        areasById,
-        gymsById,
-        displayOrderByBoulderId,
-        areaResetInfoMap,
-        nowMs
-      })
-    );
+    const item = buildSmartTargetItem({
+      boulder: b,
+      userId,
+      userAttempt,
+      attemptsForBoulder: bAttempts,
+      areasById,
+      gymsById,
+      displayOrderByBoulderId,
+      areaResetInfoMap,
+      nowMs
+    });
+
+    if (gradeIdx === minGradeIdx) {
+      exactMatches.push(item);
+    } else {
+      stretchMatches.push(item);
+    }
   }
 
   const sortTargets = (list: SmartTargetBoulder[]): SmartTargetBoulder[] =>
     list.sort((a, b) => {
-      // 1. Active projects first (closest to sending)
-      const aProj = a.userStatus === 'attempted' ? 1 : 0;
-      const bProj = b.userStatus === 'attempted' ? 1 : 0;
-      if (bProj !== aProj) return bProj - aProj;
-
-      // 2. Closest to target grade first (e.g. V5 before V7 when unlocking Solid V5)
+      // 1. Closest to target grade first (exact target grade always ahead of +1 fallback)
       const aGradeDiff = getGradeIndex(a.boulder.grade) - minGradeIdx;
       const bGradeDiff = getGradeIndex(b.boulder.grade) - minGradeIdx;
       if (aGradeDiff !== bGradeDiff) return aGradeDiff - bGradeDiff;
+
+      // 2. Active projects first (closest to sending)
+      const aProj = a.userStatus === 'attempted' ? 1 : 0;
+      const bProj = b.userStatus === 'attempted' ? 1 : 0;
+      if (bProj !== aProj) return bProj - aProj;
 
       // 3. More crew sends first (proven beta available)
       if (b.crewSendCount !== a.crewSendCount) return b.crewSendCount - a.crewSendCount;
@@ -346,41 +356,53 @@ export function computeEloUnlockTarget(
       return a.displayOrder - b.displayOrder;
     });
 
-  // Choose preferred gym: currentGymId if it has matches, otherwise the gym with the most matches
-  let matchingGymId: string | null = null;
-  if (currentGymId && allMatches.some((m) => m.gymId === currentGymId)) {
-    matchingGymId = currentGymId;
-  } else if (allMatches.length > 0) {
+  // Prefer exact target grade whenever any unsent climbs exist at that grade;
+  // only fall back to +1 grade (never +2+) when zero unsent climbs exist at targetMinGrade.
+  const pickBestGym = (pool: readonly SmartTargetBoulder[]): string | null => {
+    if (currentGymId && pool.some((m) => m.gymId === currentGymId)) {
+      return currentGymId;
+    }
+    if (pool.length === 0) return null;
     const countsByGym = new Map<string, number>();
-    for (let i = 0; i < allMatches.length; i++) {
-      const gId = allMatches[i].gymId;
+    for (let i = 0; i < pool.length; i++) {
+      const gId = pool[i].gymId;
       countsByGym.set(gId, (countsByGym.get(gId) ?? 0) + 1);
     }
+    let bestGym: string | null = null;
     let bestCount = -1;
     for (const [gId, count] of countsByGym.entries()) {
       if (count > bestCount) {
         bestCount = count;
-        matchingGymId = gId;
+        bestGym = gId;
       }
     }
-  }
+    return bestGym;
+  };
 
+  const activePool = exactMatches.length > 0 ? exactMatches : stretchMatches;
+  const matchingGymId = pickBestGym(activePool);
   const gymMatches = matchingGymId
-    ? sortTargets(allMatches.filter((m) => m.gymId === matchingGymId))
+    ? sortTargets(activePool.filter((m) => m.gymId === matchingGymId))
     : [];
-  const allSorted = sortTargets([...allMatches]);
+  const allSorted = sortTargets([...activePool]);
   const matchingGymName = matchingGymId ? gymsById.get(matchingGymId)?.name ?? null : null;
+
+  const targetMaxGrade: Grade =
+    gymMatches.length > 0
+      ? gymMatches[gymMatches.length - 1].boulder.grade
+      : targetMinGrade;
 
   let wallSummary: string;
   if (gymMatches.length === 0) {
     wallSummary = `No unsent ${targetGradeLabel} currently set`;
   } else {
-    const allExactTargetGrade = gymMatches.every((m) => m.boulder.grade === targetMinGrade);
+    const firstGrade = gymMatches[0].boulder.grade;
+    const allSameGrade = gymMatches.every((m) => m.boulder.grade === firstGrade);
     const gradePhrase =
-      allExactTargetGrade && !targetMinGrade.endsWith('+')
+      allSameGrade && !firstGrade.endsWith('+')
         ? gymMatches.length === 1
-          ? targetMinGrade
-          : `${targetMinGrade}s`
+          ? firstGrade
+          : `${firstGrade}s`
         : targetGradeLabel;
     wallSummary = matchingGymName
       ? `${gymMatches.length} unsent ${gradePhrase} at ${matchingGymName}`
@@ -392,6 +414,7 @@ export function computeEloUnlockTarget(
     currentLevel: rating.currentLevel,
     nextLevel,
     targetMinGrade,
+    targetMaxGrade,
     targetGradeLabel,
     depthNeeded,
     pointsNeeded,
@@ -487,7 +510,7 @@ export function computeCrewSentUnsentTargets(
 }
 
 /**
- * Surfaces active projects (`status === 'attempted'`) on walls 5+ weeks (35+ days) old,
+ * Surfaces active projects (`status === 'attempted'`) on walls 8+ weeks (56+ days) old,
  * sorted with current gym & oldest walls (soonest reset) first.
  */
 export function computeLastChanceProjects(

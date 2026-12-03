@@ -175,7 +175,7 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
     areaResetInfoMap
   ]);
 
-  // Smart Targets: Unlock Next Elo Tier + Last Chance Before Reset (5w+ walls)
+  // Smart Targets: Unlock Next Elo Tier + Last Chance Before Reset (8w+ walls)
   const eloUnlockTarget = useMemo(() => {
     if (!targetClimberId || currentArea?.is_comp_wall) return null;
     return computeEloUnlockTarget({
@@ -273,7 +273,7 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
   }, [targetClimberId, currentUserId, climbersById, climbers]);
 
   const handleApplyEloFilter = useCallback(
-    (minGrade: Grade, targetGymId?: string | null) => {
+    (minGrade: Grade, maxGrade: Grade, targetGymId?: string | null) => {
       const isSwitchingGym = Boolean(targetGymId && targetGymId !== currentGym?.id);
       if (isSwitchingGym && targetGymId) {
         const targetGym = gyms.find((g) => g.id === targetGymId);
@@ -288,7 +288,7 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
       handleUpdateFilters((prev) => ({
         ...prev,
         minGrade,
-        maxGrade: null,
+        maxGrade,
         statusFilter: 'unsent',
         selectedColour: null
       }));

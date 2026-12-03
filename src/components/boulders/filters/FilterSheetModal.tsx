@@ -241,7 +241,7 @@ const FilterSheetModalComponent: React.FC<FilterSheetModalProps> = ({
             }`}
           >
             <Flame className="w-3.5 h-3.5 text-rose-400 shrink-0" aria-hidden="true" />
-            <span>Last Chance Projects (5w+)</span>
+            <span>Last Chance Projects (8w+)</span>
           </button>
         </div>
       </div>

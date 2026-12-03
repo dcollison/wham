@@ -69,7 +69,7 @@ const ActiveFilterChipsComponent: React.FC<ActiveFilterChipsProps> = ({
           ) : (
             <>
               <Flame className="w-3 h-3 text-rose-400" aria-hidden="true" />
-              <span>Last Chance (5w+)</span>
+              <span>Last Chance (8w+)</span>
             </>
           )}
           <button

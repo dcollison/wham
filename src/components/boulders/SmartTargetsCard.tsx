@@ -13,7 +13,7 @@ export interface SmartTargetsCardProps {
   targetClimberLabel?: string | null;
   activeColor: string;
   onSelectBoulder: (boulder: Boulder) => void;
-  onApplyEloFilter: (minGrade: Grade, targetGymId?: string | null) => void;
+  onApplyEloFilter: (minGrade: Grade, maxGrade: Grade, targetGymId?: string | null) => void;
   onApplyLastChanceFilter: (targetGymId?: string | null) => void;
 }
 
@@ -119,10 +119,18 @@ const SmartTargetsCardComponent: React.FC<SmartTargetsCardProps> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      onApplyEloFilter(eloUnlockTarget.targetMinGrade, eloUnlockTarget.matchingGymId)
+                      onApplyEloFilter(
+                        eloUnlockTarget.targetMinGrade,
+                        eloUnlockTarget.targetMaxGrade,
+                        eloUnlockTarget.matchingGymId
+                      )
                     }
                     className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-surface-elevated hover:bg-surface-high text-amber-300 border border-amber-500/30 transition-colors active-press shrink-0"
-                    title={`Filter list to unsent ${eloUnlockTarget.targetGradeLabel} climbs`}
+                    title={
+                      eloUnlockTarget.targetMinGrade === eloUnlockTarget.targetMaxGrade
+                        ? `Filter list to unsent ${eloUnlockTarget.targetMinGrade} climbs`
+                        : `Filter list to unsent ${eloUnlockTarget.targetMinGrade}–${eloUnlockTarget.targetMaxGrade} climbs`
+                    }
                   >
                     <span>Filter</span>
                     <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
@@ -165,6 +173,7 @@ const SmartTargetsCardComponent: React.FC<SmartTargetsCardProps> = ({
                       onClick={() =>
                         onApplyEloFilter(
                           eloUnlockTarget.targetMinGrade,
+                          eloUnlockTarget.targetMaxGrade,
                           eloUnlockTarget.matchingGymId
                         )
                       }
@@ -178,7 +187,7 @@ const SmartTargetsCardComponent: React.FC<SmartTargetsCardProps> = ({
             </div>
           )}
 
-          {/* 2. Last Chance Before Reset (Active Projects on 5w+ Walls) */}
+          {/* 2. Last Chance Before Reset (Active Projects on 8w+ Walls) */}
           {lastChanceProjects.length > 0 && (
             <div
               className={`flex flex-col gap-2 ${
@@ -196,7 +205,7 @@ const SmartTargetsCardComponent: React.FC<SmartTargetsCardProps> = ({
                       {lastChanceProjects.length}
                     </span>{' '}
                     active {lastChanceProjects.length === 1 ? 'project' : 'projects'} on walls{' '}
-                    <span className="font-mono">5w+</span> old
+                    <span className="font-mono">8w+</span> old
                     {lastChanceGymName ? ` at ${lastChanceGymName}` : ''}
                   </div>
                 </div>
