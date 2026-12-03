@@ -24,7 +24,8 @@ export const STORAGE_KEYS = {
   PENDING_DELETES: 'wham_pending_deletes',
   LOCAL_SNAPSHOTS: 'wham_local_snapshots',
   AUTO_PRUNE_PHOTOS: 'wham_auto_prune_photos',
-  CLIMBER_CUSTOMIZATIONS: 'wham_climber_customizations'
+  CLIMBER_CUSTOMIZATIONS: 'wham_climber_customizations',
+  SMART_TARGETS_COLLAPSED: 'wham_smart_targets_collapsed'
 } as const;
 
 export interface PendingAttempt {

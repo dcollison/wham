@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { Attempt, Boulder, BoulderReview, Gym, Profile } from '../../types';
+import { Attempt, Boulder, BoulderReview, Gym, GymArea, Profile } from '../../types';
 import { ClimberStatsData, AccoladeItem } from '../../lib/statsEngine';
 import { computeReviewAnalytics } from '../../lib/reviews';
 import {
@@ -41,10 +41,14 @@ export interface StatsOverviewProps {
   reviews?: BoulderReview[];
   onSelectBoulder?: (boulder: Boulder) => void;
   gyms?: Gym[];
+  areas?: GymArea[];
   selectedGymId?: string;
   onSelectGymId?: (id: string) => void;
   filteredAttempts?: Attempt[];
   allBoulders?: Boulder[];
+  allGymsBoulders?: Boulder[];
+  allGymsAttempts?: Attempt[];
+  displayOrderByBoulderId?: ReadonlyMap<string, number>;
 }
 
 export const StatsOverview: React.FC<StatsOverviewProps> = React.memo(
@@ -67,10 +71,14 @@ export const StatsOverview: React.FC<StatsOverviewProps> = React.memo(
     reviews = [],
     onSelectBoulder,
     gyms = [],
+    areas = [],
     selectedGymId = 'all',
     onSelectGymId,
     filteredAttempts = [],
-    allBoulders = []
+    allBoulders = [],
+    allGymsBoulders,
+    allGymsAttempts,
+    displayOrderByBoulderId
   }) => {
     const [gradeSortOrder, setGradeSortOrder] = useState<'asc' | 'desc'>('asc');
 
@@ -160,6 +168,12 @@ export const StatsOverview: React.FC<StatsOverviewProps> = React.memo(
           activeColor={activeColor}
           attempts={filteredAttempts}
           boulders={allBoulders}
+          targetBoulders={allGymsBoulders}
+          targetAttempts={allGymsAttempts}
+          displayOrderByBoulderId={displayOrderByBoulderId}
+          areas={areas}
+          gyms={gyms}
+          selectedGymId={selectedGymId}
           onSelectBoulder={onSelectBoulder}
         />
 

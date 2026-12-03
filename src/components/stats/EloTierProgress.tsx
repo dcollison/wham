@@ -1,16 +1,28 @@
 import React from 'react';
-import { ChevronDown, ChevronUp, Globe, Milestone } from 'lucide-react';
+import { ChevronDown, ChevronUp, Globe, Milestone, Target } from 'lucide-react';
+import type { Boulder } from '../../types';
 import { ClimberRating } from '../../lib/ratingEngine';
+import type { EloUnlockTarget } from '../../lib/smartTargets';
+import { HoldSwatch } from '../boulders/HoldSwatch';
 
 interface EloTierProgressProps {
   rating: ClimberRating;
+  eloUnlockTarget?: EloUnlockTarget | null;
+  onSelectBoulder?: (boulder: Boulder) => void;
   showDemarcations: boolean;
   onToggleDemarcations: () => void;
   demarcationsSlot?: React.ReactNode;
 }
 
 export const EloTierProgress: React.FC<EloTierProgressProps> = React.memo(
-  ({ rating, showDemarcations, onToggleDemarcations, demarcationsSlot }) => {
+  ({
+    rating,
+    eloUnlockTarget,
+    onSelectBoulder,
+    showDemarcations,
+    onToggleDemarcations,
+    demarcationsSlot
+  }) => {
     const progressPct = Math.min(100, Math.max(3, rating.levelProgress));
     const percentilePct = Math.min(100, Math.max(3, rating.percentile));
     const needsDepthCoaching = Boolean(
@@ -68,6 +80,52 @@ export const EloTierProgress: React.FC<EloTierProgressProps> = React.memo(
               </span>
             </div>
           </div>
+
+          {/* Real Wall Targets to Unlock Next Tier */}
+          {eloUnlockTarget && eloUnlockTarget.suggestedClimbs.length > 0 && (
+            <div className="pt-2.5 border-t border-white/[0.06] space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap text-[11px]">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-amber-300">
+                  <Target className="w-3.5 h-3.5 text-amber-400 shrink-0" aria-hidden="true" />
+                  <span>{eloUnlockTarget.wallSummary}</span>
+                </span>
+                {eloUnlockTarget.isDepthGated && (
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-amber-300/80">
+                    Depth unlock
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {eloUnlockTarget.suggestedClimbs.slice(0, 4).map((item) => (
+                  <button
+                    key={item.boulder.id}
+                    type="button"
+                    onClick={() => onSelectBoulder?.(item.boulder)}
+                    disabled={!onSelectBoulder}
+                    className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-surface hover:bg-surface-elevated border border-white/[0.08] hover:border-amber-400/40 text-[11px] text-slate-200 transition-colors active-press disabled:cursor-default"
+                    title={`${item.areaName} #${item.displayOrder} (${item.boulder.hold_colour} ${item.boulder.grade})`}
+                  >
+                    <HoldSwatch color={item.boulder.hold_colour} size="xs" />
+                    <span className="font-mono font-bold text-white tabular-nums">
+                      {item.boulder.grade}
+                    </span>
+                    <span className="text-slate-300 truncate max-w-[120px]">
+                      {item.areaName}
+                    </span>
+                    <span className="font-mono text-slate-400 tabular-nums">
+                      #{item.displayOrder}
+                    </span>
+                  </button>
+                ))}
+                {eloUnlockTarget.suggestedClimbs.length > 4 && (
+                  <span className="text-[11px] font-mono tabular-nums text-slate-400 px-1.5">
+                    +{eloUnlockTarget.suggestedClimbs.length - 4} more
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* View Demarcations toggle button (>=44px tap target) */}
           <div className="flex items-center justify-end">

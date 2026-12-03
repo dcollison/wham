@@ -4,12 +4,19 @@ import { useGymData, useGymIndexes, useGymActions } from '../../context/GymConte
 import { BoulderCard } from './BoulderCard';
 import { AreaPhotoBanner } from './AreaPhotoBanner';
 import { BoulderFilters, BoulderFiltersState } from './BoulderFilters';
+import { SmartTargetsCard } from './SmartTargetsCard';
 import { BannerLoadingSkeleton, BouldersLoadingSkeleton } from '../ui';
-import { Attempt, Boulder } from '../../types';
+import { Attempt, Boulder, Grade } from '../../types';
 import { STORAGE_KEYS, getStorageString } from '../../lib/storage';
 import { GRADE_INDEX_MAP } from '../../lib/domainUtils';
 import { computeAreaResetInfoMap } from '../../lib/resetStatus';
 import { calcBoulderReviewSummary, BoulderReviewSummary } from '../../lib/reviews';
+import {
+  computeEloUnlockTarget,
+  computeLastChanceProjects,
+  isCrewSentUnsent,
+  isLastChanceProject
+} from '../../lib/smartTargets';
 import { Plus, Compass, Filter, RotateCcw, Layers, Clock, Loader2 } from 'lucide-react';
 
 const CompWallBanner = React.lazy(() =>
@@ -50,9 +57,11 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
   onOpenAddBoulder,
   onOpenBulkAdd
 }) => {
-  const { currentUser, climbers } = useAuthState();
+  const { currentUser, climbers, climbersById } = useAuthState();
   const {
+    gyms,
     currentGym,
+    areas,
     currentArea,
     boulders,
     attempts,
@@ -61,12 +70,20 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
   } = useGymData();
   const {
     areasById,
+    displayOrderByBoulderId,
     attemptsByBoulder,
     attemptsByBoulderUser,
     commentsByBoulder,
     reviewsByBoulder
   } = useGymIndexes();
-  const { logAttempt, updateAreaPhoto, removeAreaPhoto } = useGymActions();
+  const {
+    setCurrentGym,
+    setCurrentArea,
+    setShowArchived,
+    logAttempt,
+    updateAreaPhoto,
+    removeAreaPhoto
+  } = useGymActions();
 
   const activeColor = currentUser?.accent_color || '#F59E0B';
   const currentUserId = currentUser?.id;
@@ -126,9 +143,203 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
     };
   }, [orderedActiveBouldersInCurrentArea]);
 
+  // Single-pass O(B) sector reset info map
+  const areaResetInfoMap = useMemo(() => computeAreaResetInfoMap(boulders), [boulders]);
+
+  const targetClimberId = boulderFilters.targetClimberId || currentUserId;
+
+  // Live counts for 1-tap Smart Target filter chips in the current area/gym scope
+  const { crewSentCount, lastChanceCount } = useMemo(() => {
+    let crewSent = 0;
+    let lastChance = 0;
+    if (!targetClimberId) return { crewSentCount: 0, lastChanceCount: 0 };
+
+    for (let i = 0; i < orderedActiveBouldersInCurrentArea.length; i++) {
+      const b = orderedActiveBouldersInCurrentArea[i];
+      const bAttempts = attemptsByBoulder.get(b.id) || EMPTY_ATTEMPTS;
+      if (isCrewSentUnsent(b, targetClimberId, bAttempts)) {
+        crewSent += 1;
+      }
+      const userAttempt = attemptsByBoulderUser.get(`${b.id}:${targetClimberId}`);
+      if (isLastChanceProject(b, userAttempt, areaResetInfoMap)) {
+        lastChance += 1;
+      }
+    }
+
+    return { crewSentCount: crewSent, lastChanceCount: lastChance };
+  }, [
+    orderedActiveBouldersInCurrentArea,
+    targetClimberId,
+    attemptsByBoulder,
+    attemptsByBoulderUser,
+    areaResetInfoMap
+  ]);
+
+  // Smart Targets: Unlock Next Elo Tier + Last Chance Before Reset (5w+ walls)
+  const eloUnlockTarget = useMemo(() => {
+    if (!targetClimberId || currentArea?.is_comp_wall) return null;
+    return computeEloUnlockTarget({
+      userId: targetClimberId,
+      attempts,
+      boulders,
+      areas,
+      gyms,
+      currentGymId: currentGym?.id,
+      attemptsByBoulder,
+      displayOrderByBoulderId,
+      areaResetInfoMap
+    });
+  }, [
+    targetClimberId,
+    currentArea?.is_comp_wall,
+    attempts,
+    boulders,
+    areas,
+    gyms,
+    currentGym?.id,
+    attemptsByBoulder,
+    displayOrderByBoulderId,
+    areaResetInfoMap
+  ]);
+
+  const { lastChanceProjects, lastChanceGymId, lastChanceGymName } = useMemo(() => {
+    if (!targetClimberId || currentArea?.is_comp_wall) {
+      return { lastChanceProjects: [], lastChanceGymId: null, lastChanceGymName: null };
+    }
+    const allLastChance = computeLastChanceProjects({
+      userId: targetClimberId,
+      boulders,
+      areas,
+      gyms,
+      attemptsByBoulder,
+      displayOrderByBoulderId,
+      areaResetInfoMap,
+      currentGymId: currentGym?.id
+    });
+    if (allLastChance.length === 0) {
+      return { lastChanceProjects: [], lastChanceGymId: null, lastChanceGymName: null };
+    }
+    if (currentGym?.id) {
+      const inCurrentGym = allLastChance.filter((item) => item.gymId === currentGym.id);
+      if (inCurrentGym.length > 0) {
+        return {
+          lastChanceProjects: inCurrentGym,
+          lastChanceGymId: currentGym.id,
+          lastChanceGymName: null
+        };
+      }
+    }
+    // Cross-gym fallback: pick the single gym with the most expiring projects
+    const countsByGym = new Map<string, number>();
+    for (let i = 0; i < allLastChance.length; i++) {
+      const gId = allLastChance[i].gymId;
+      countsByGym.set(gId, (countsByGym.get(gId) ?? 0) + 1);
+    }
+    let bestGymId: string | null = null;
+    let bestCount = -1;
+    for (const [gId, count] of countsByGym.entries()) {
+      if (count > bestCount) {
+        bestCount = count;
+        bestGymId = gId;
+      }
+    }
+    const scoped = bestGymId
+      ? allLastChance.filter((item) => item.gymId === bestGymId)
+      : allLastChance;
+    return {
+      lastChanceProjects: scoped,
+      lastChanceGymId: bestGymId,
+      lastChanceGymName: scoped[0]?.gymName ?? null
+    };
+  }, [
+    targetClimberId,
+    currentArea?.is_comp_wall,
+    boulders,
+    areas,
+    gyms,
+    attemptsByBoulder,
+    displayOrderByBoulderId,
+    areaResetInfoMap,
+    currentGym?.id
+  ]);
+
+  const targetClimberLabel = useMemo(() => {
+    if (!targetClimberId || targetClimberId === currentUserId) return null;
+    return (
+      climbersById.get(targetClimberId)?.display_name ||
+      climbers.find((c) => c.id === targetClimberId)?.display_name ||
+      null
+    );
+  }, [targetClimberId, currentUserId, climbersById, climbers]);
+
+  const handleApplyEloFilter = useCallback(
+    (minGrade: Grade, targetGymId?: string | null) => {
+      const isSwitchingGym = Boolean(targetGymId && targetGymId !== currentGym?.id);
+      if (isSwitchingGym && targetGymId) {
+        const targetGym = gyms.find((g) => g.id === targetGymId);
+        if (targetGym) {
+          // Atomically switch gym AND select All Areas without touching the old gym's saved area
+          setCurrentGym(targetGym, null);
+        }
+      } else if (currentArea) {
+        setCurrentArea(null);
+      }
+      setShowArchived(false);
+      handleUpdateFilters((prev) => ({
+        ...prev,
+        minGrade,
+        maxGrade: null,
+        statusFilter: 'unsent',
+        selectedColour: null
+      }));
+    },
+    [
+      currentGym?.id,
+      gyms,
+      setCurrentGym,
+      currentArea,
+      setCurrentArea,
+      setShowArchived,
+      handleUpdateFilters
+    ]
+  );
+
+  const handleApplyLastChanceFilter = useCallback(
+    (targetGymId?: string | null) => {
+      const isSwitchingGym = Boolean(targetGymId && targetGymId !== currentGym?.id);
+      if (isSwitchingGym && targetGymId) {
+        const targetGym = gyms.find((g) => g.id === targetGymId);
+        if (targetGym) {
+          setCurrentGym(targetGym, null);
+        }
+      } else if (currentArea && lastChanceCount < lastChanceProjects.length) {
+        setCurrentArea(null);
+      }
+      setShowArchived(false);
+      handleUpdateFilters((prev) => ({
+        ...prev,
+        statusFilter: 'last-chance',
+        minGrade: null,
+        maxGrade: null,
+        selectedColour: null
+      }));
+    },
+    [
+      currentGym?.id,
+      gyms,
+      setCurrentGym,
+      currentArea,
+      lastChanceCount,
+      lastChanceProjects.length,
+      setCurrentArea,
+      setShowArchived,
+      handleUpdateFilters
+    ]
+  );
+
   // Filter and sort climbs using O(1) Wave 2 attempt indexes and O(1) grade map
   const visibleBoulders = useMemo(() => {
-    const targetId = boulderFilters.targetClimberId || currentUserId;
+    const targetId = targetClimberId;
     const minIdx = boulderFilters.minGrade ? (GRADE_INDEX_MAP.get(boulderFilters.minGrade) ?? -1) : -1;
     const maxIdx = boulderFilters.maxGrade ? (GRADE_INDEX_MAP.get(boulderFilters.maxGrade) ?? -1) : -1;
     const selectedColourLower = boulderFilters.selectedColour?.toLowerCase() ?? null;
@@ -155,6 +366,13 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
         if (boulderFilters.statusFilter === 'sent' && !isCompleted) return false;
         if (boulderFilters.statusFilter === 'projecting' && !isProject) return false;
         if (boulderFilters.statusFilter === 'untouched' && userAttempt) return false;
+        if (boulderFilters.statusFilter === 'crew-sent') {
+          const bAttempts = attemptsByBoulder.get(boulder.id) || EMPTY_ATTEMPTS;
+          if (!isCrewSentUnsent(boulder, targetId, bAttempts)) return false;
+        }
+        if (boulderFilters.statusFilter === 'last-chance') {
+          if (!isLastChanceProject(boulder, userAttempt, areaResetInfoMap)) return false;
+        }
       }
 
       if (selectedColourLower && boulder.hold_colour.toLowerCase() !== selectedColourLower) {
@@ -198,9 +416,10 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
   }, [
     orderedActiveBouldersInCurrentArea,
     boulderFilters,
-    currentUserId,
+    targetClimberId,
     attemptsByBoulder,
-    attemptsByBoulderUser
+    attemptsByBoulderUser,
+    areaResetInfoMap
   ]);
 
   // Keep latest visibleBoulders in a ref so card callbacks stay referentially stable for React.memo
@@ -229,9 +448,6 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
     }
     return summaryMap;
   }, [reviewsByBoulder]);
-
-  // Single-pass O(B) sector reset info map
-  const areaResetInfoMap = useMemo(() => computeAreaResetInfoMap(boulders), [boulders]);
 
   const currentAreaResetInfo = currentArea ? areaResetInfoMap.get(currentArea.id) ?? null : null;
 
@@ -323,6 +539,21 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
         </React.Suspense>
       )}
 
+      {/* Smart Targets: Next Elo Tier Unlock + Last Chance Projects */}
+      {!currentArea?.is_comp_wall && (eloUnlockTarget || lastChanceProjects.length > 0) && (
+        <SmartTargetsCard
+          eloUnlockTarget={eloUnlockTarget}
+          lastChanceProjects={lastChanceProjects}
+          lastChanceGymId={lastChanceGymId}
+          lastChanceGymName={lastChanceGymName}
+          targetClimberLabel={targetClimberLabel}
+          activeColor={activeColor}
+          onSelectBoulder={handleCardDetails}
+          onApplyEloFilter={handleApplyEloFilter}
+          onApplyLastChanceFilter={handleApplyLastChanceFilter}
+        />
+      )}
+
       {/* Compact Boulder Filters */}
       <BoulderFilters
         filters={boulderFilters}
@@ -334,6 +565,8 @@ export const BouldersView: React.FC<BouldersViewProps> = ({
         currentUserId={currentUserId}
         totalBouldersCount={orderedActiveBouldersInCurrentArea.length}
         filteredBouldersCount={visibleBoulders.length}
+        crewSentCount={crewSentCount}
+        lastChanceCount={lastChanceCount}
       />
 
       {/* Boulders List */}

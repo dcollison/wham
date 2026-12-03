@@ -3,11 +3,17 @@ import { supabase, isSupabaseConfigured, withTimeout } from '../../lib/supabase'
 import type { BoulderReview } from '../../types';
 import {
   STORAGE_KEYS,
-  getStorageJson,
-  setStorageJson,
-  type PendingDelete,
-  type PendingReview
+  setStorageJson
 } from '../../lib/storage';
+import {
+  bumpPendingReviewRetry,
+  clearPendingDeletesFor,
+  clearPendingReviewsFor,
+  enqueuePendingDelete,
+  enqueuePendingReview,
+  removeMatchingPendingDelete,
+  removeMatchingPendingReview
+} from '../../lib/pendingSync';
 import { isWinterSeriesBoulderId } from '../../lib/winterSeries';
 import { ensureWinterBoulderInSupabase } from './hydration';
 import type { GymStateRef, GymStateSetters, SaveReviewParams } from './types';
@@ -20,7 +26,7 @@ interface UseReviewActionsParams {
 export function useReviewActions({ stateRef, setters }: UseReviewActionsParams) {
   const saveReview = useCallback(
     async ({ boulderId, userId, rating, gradeOpinion, comment }: SaveReviewParams) => {
-      const { climbersById, currentUser, reviews } = stateRef.current;
+      const { climbersById, currentUser, reviews, isDemoMode } = stateRef.current;
       const authorProfile = climbersById.get(userId) || currentUser;
 
       const existingIndex = reviews.findIndex(
@@ -59,31 +65,19 @@ export function useReviewActions({ stateRef, setters }: UseReviewActionsParams) 
       setters.setReviews(updatedReviews);
       setStorageJson(STORAGE_KEYS.REVIEWS, updatedReviews);
 
-      const pendingDeletes = getStorageJson<PendingDelete[]>(STORAGE_KEYS.PENDING_DELETES, []);
-      setStorageJson(
-        STORAGE_KEYS.PENDING_DELETES,
-        pendingDeletes.filter(
-          (d) => !(d.type === 'review' && d.boulder_id === boulderId && d.user_id === userId)
-        )
-      );
+      if (!isDemoMode && isSupabaseConfigured && supabase) {
+        clearPendingDeletesFor('review', boulderId, userId);
+        enqueuePendingReview({
+          boulder_id: boulderId,
+          user_id: userId,
+          rating: targetReview.rating || null,
+          grade_opinion: targetReview.grade_opinion || null,
+          comment: targetReview.comment || null,
+          updated_at: now,
+          timestamp: Date.now(),
+          retry_count: 0
+        });
 
-      const pendingReviews = getStorageJson<PendingReview[]>(STORAGE_KEYS.PENDING_REVIEWS, []);
-      const filteredPending = pendingReviews.filter(
-        (r) => !(r.boulder_id === boulderId && r.user_id === userId)
-      );
-      const newPendingReview: PendingReview = {
-        boulder_id: boulderId,
-        user_id: userId,
-        rating: targetReview.rating || null,
-        grade_opinion: targetReview.grade_opinion || null,
-        comment: targetReview.comment || null,
-        updated_at: now,
-        timestamp: Date.now(),
-        retry_count: 0
-      };
-      setStorageJson(STORAGE_KEYS.PENDING_REVIEWS, [...filteredPending, newPendingReview]);
-
-      if (isSupabaseConfigured && supabase) {
         const client = supabase;
         const payload = {
           boulder_id: boulderId,
@@ -109,18 +103,10 @@ export function useReviewActions({ stateRef, setters }: UseReviewActionsParams) 
               finalError = retry.error;
             }
             if (!finalError) {
-              const currentPending = getStorageJson<PendingReview[]>(
-                STORAGE_KEYS.PENDING_REVIEWS,
-                []
-              );
-              setStorageJson(
-                STORAGE_KEYS.PENDING_REVIEWS,
-                currentPending.filter(
-                  (r) => !(r.boulder_id === boulderId && r.user_id === userId && r.updated_at === now)
-                )
-              );
+              removeMatchingPendingReview(boulderId, userId, now);
             } else {
               console.warn('Supabase review upsert note (queued offline):', finalError.message);
+              bumpPendingReviewRetry(boulderId, userId, now);
             }
           })
           .catch((err) => {
@@ -128,6 +114,7 @@ export function useReviewActions({ stateRef, setters }: UseReviewActionsParams) 
               'Network timeout or error saving review to Supabase (preserved offline):',
               err
             );
+            bumpPendingReviewRetry(boulderId, userId, now);
           });
       }
     },
@@ -144,21 +131,16 @@ export function useReviewActions({ stateRef, setters }: UseReviewActionsParams) 
         return updatedReviews;
       });
 
-      const pendingReviews = getStorageJson<PendingReview[]>(STORAGE_KEYS.PENDING_REVIEWS, []);
-      setStorageJson(
-        STORAGE_KEYS.PENDING_REVIEWS,
-        pendingReviews.filter((r) => !(r.boulder_id === boulderId && r.user_id === userId))
-      );
+      if (!stateRef.current.isDemoMode && isSupabaseConfigured && supabase) {
+        const deleteTimestamp = Date.now();
+        clearPendingReviewsFor(boulderId, userId);
+        enqueuePendingDelete({
+          type: 'review',
+          boulder_id: boulderId,
+          user_id: userId,
+          timestamp: deleteTimestamp
+        });
 
-      const pendingDeletes = getStorageJson<PendingDelete[]>(STORAGE_KEYS.PENDING_DELETES, []);
-      setStorageJson(STORAGE_KEYS.PENDING_DELETES, [
-        ...pendingDeletes.filter(
-          (d) => !(d.type === 'review' && d.boulder_id === boulderId && d.user_id === userId)
-        ),
-        { type: 'review' as const, boulder_id: boulderId, user_id: userId, timestamp: Date.now() }
-      ]);
-
-      if (isSupabaseConfigured && supabase) {
         withTimeout(
           supabase
             .from('boulder_reviews')
@@ -169,17 +151,7 @@ export function useReviewActions({ stateRef, setters }: UseReviewActionsParams) 
         )
           .then(({ error }) => {
             if (!error) {
-              const currentDeletes = getStorageJson<PendingDelete[]>(
-                STORAGE_KEYS.PENDING_DELETES,
-                []
-              );
-              setStorageJson(
-                STORAGE_KEYS.PENDING_DELETES,
-                currentDeletes.filter(
-                  (d) =>
-                    !(d.type === 'review' && d.boulder_id === boulderId && d.user_id === userId)
-                )
-              );
+              removeMatchingPendingDelete('review', boulderId, userId, deleteTimestamp);
             }
           })
           .catch((err) => {
@@ -187,7 +159,7 @@ export function useReviewActions({ stateRef, setters }: UseReviewActionsParams) 
           });
       }
     },
-    [setters]
+    [setters, stateRef]
   );
 
   return useMemo(() => ({ saveReview, deleteReview }), [saveReview, deleteReview]);

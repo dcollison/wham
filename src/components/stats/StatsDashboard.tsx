@@ -52,7 +52,7 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
   reviews: propReviews
 }) => {
   const { reviews: gymReviews, areas: contextAreas } = useGymData();
-  const { areasById: contextAreasById } = useGymIndexes();
+  const { areasById: contextAreasById, displayOrderByBoulderId } = useGymIndexes();
   const { currentUser, climbersById } = useAuthState();
 
   const reviews = propReviews || gymReviews || [];
@@ -184,10 +184,14 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
         reviews={reviews}
         onSelectBoulder={onSelectBoulder}
         gyms={gyms}
+        areas={areas}
         selectedGymId={selectedGymId}
         onSelectGymId={setSelectedGymId}
         filteredAttempts={filteredAttempts}
         allBoulders={filteredBoulders}
+        allGymsBoulders={boulders}
+        allGymsAttempts={attempts}
+        displayOrderByBoulderId={displayOrderByBoulderId}
       />
     </div>
   );

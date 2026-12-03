@@ -1,6 +1,6 @@
 import React from 'react';
 import { Grade } from '../../../types';
-import { Filter, Check, Clock, CircleDashed } from 'lucide-react';
+import { Filter, Check, Clock, CircleDashed, Users, Flame } from 'lucide-react';
 import { GRADE_PRESETS, GradePreset, StatusFilterType } from './types';
 
 export interface StatusAndGradeBarProps {
@@ -8,6 +8,9 @@ export interface StatusAndGradeBarProps {
   activePreset: GradePreset | undefined;
   activeColor: string;
   modalActiveFiltersCount: number;
+  crewSentCount: number;
+  lastChanceCount: number;
+  targetClimberName?: string;
   onSelectStatus: (status: StatusFilterType) => void;
   onSelectPreset: (min: Grade | null, max: Grade | null) => void;
   onOpenModal: () => void;
@@ -18,10 +21,17 @@ const StatusAndGradeBarComponent: React.FC<StatusAndGradeBarProps> = ({
   activePreset,
   activeColor,
   modalActiveFiltersCount,
+  crewSentCount,
+  lastChanceCount,
+  targetClimberName = 'You',
   onSelectStatus,
   onSelectPreset,
   onOpenModal
 }) => {
+  const crewSentChipLabel =
+    targetClimberName === 'You'
+      ? "Crew Sent, You Haven't"
+      : `Crew Sent, ${targetClimberName} Hasn't`;
   return (
     <>
       {/* ROW 1: Quick Send Status Switcher + Filters Modal Button */}
@@ -160,6 +170,75 @@ const StatusAndGradeBarComponent: React.FC<StatusAndGradeBarProps> = ({
             </button>
           );
         })}
+      </div>
+
+      {/* ROW 3: 1-Tap Peer-Pressure & Reset Urgency Smart Chips */}
+      <div
+        role="group"
+        aria-label="Smart target quick filters"
+        className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5"
+      >
+        <button
+          type="button"
+          onClick={() => onSelectStatus(statusFilter === 'crew-sent' ? 'all' : 'crew-sent')}
+          aria-pressed={statusFilter === 'crew-sent'}
+          className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-colors border active-press shrink-0 ${
+            statusFilter === 'crew-sent'
+              ? 'bg-amber-500/20 text-amber-200 border-amber-400/50 shadow-xs'
+              : 'bg-surface/80 text-slate-300 border-white/[0.08] hover:text-white hover:border-white/[0.16]'
+          }`}
+          title="Active climbs sent by 2+ crewmates that you haven't topped yet"
+        >
+          <Users
+            className={`w-3.5 h-3.5 shrink-0 ${
+              statusFilter === 'crew-sent' ? 'text-amber-400' : 'text-amber-400/80'
+            }`}
+            aria-hidden="true"
+          />
+          <span>{crewSentChipLabel}</span>
+          <span
+            className={`font-mono tabular-nums text-[11px] font-extrabold px-1.5 py-0.5 rounded-full leading-none ${
+              statusFilter === 'crew-sent'
+                ? 'bg-amber-400 text-slate-950'
+                : crewSentCount > 0
+                ? 'bg-amber-500/15 text-amber-300'
+                : 'bg-surface-high text-slate-400'
+            }`}
+          >
+            {crewSentCount}
+          </span>
+        </button>
+
+        {(lastChanceCount > 0 || statusFilter === 'last-chance') && (
+          <button
+            type="button"
+            onClick={() => onSelectStatus(statusFilter === 'last-chance' ? 'all' : 'last-chance')}
+            aria-pressed={statusFilter === 'last-chance'}
+            className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-colors border active-press shrink-0 ${
+              statusFilter === 'last-chance'
+                ? 'bg-rose-500/20 text-rose-200 border-rose-400/50 shadow-xs'
+                : 'bg-surface/80 text-slate-300 border-rose-500/25 hover:text-white hover:border-rose-400/45'
+            }`}
+            title="Your active projects on walls 5+ weeks old before setters strip them"
+          >
+            <Flame
+              className={`w-3.5 h-3.5 shrink-0 ${
+                statusFilter === 'last-chance' ? 'text-rose-400' : 'text-rose-400/85'
+              }`}
+              aria-hidden="true"
+            />
+            <span>Last Chance (5w+)</span>
+            <span
+              className={`font-mono tabular-nums text-[11px] font-extrabold px-1.5 py-0.5 rounded-full leading-none ${
+                statusFilter === 'last-chance'
+                  ? 'bg-rose-400 text-slate-950'
+                  : 'bg-rose-500/15 text-rose-300'
+              }`}
+            >
+              {lastChanceCount}
+            </span>
+          </button>
+        )}
       </div>
     </>
   );

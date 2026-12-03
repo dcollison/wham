@@ -52,11 +52,12 @@ export function App() {
 
   const {
     gyms, currentGym, areas, currentArea, boulders, attempts, comments,
-    featureRequests, showArchived, orderedActiveBouldersInCurrentArea, reviews, loading
+    featureRequests, showArchived, orderedActiveBouldersInCurrentArea, reviews, loading,
+    pendingSyncStatus
   } = useGymData();
   const { bouldersById, areasById, getBoulderAttempts, getBoulderComments } = useGymIndexes();
   const {
-    setCurrentGym, setCurrentArea, setShowArchived, logAttempt, deleteAttempt,
+    setCurrentGym, setCurrentArea, setShowArchived, retryPendingSync, logAttempt, deleteAttempt,
     addBoulder, bulkAddBoulders, archiveBoulder, updateBoulder, deleteBoulder,
     moveBoulder, archiveAreaBoulders, addComment, deleteComment, toggleAreaCompWall
   } = useGymActions();
@@ -192,6 +193,7 @@ export function App() {
         openIdeasCount={openIdeasCount} showArchived={showArchived}
         onToggleShowArchived={handleToggleShowArchived} onToggleAreaCompWall={toggleAreaCompWall}
         isDemoMode={isDemoMode} isSyncing={loading}
+        pendingSyncStatus={pendingSyncStatus} onRetryPendingSync={retryPendingSync}
       />
 
       <main className="flex-1 max-w-2xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 pb-32 sm:pb-28 flex flex-col gap-6 sm:gap-8">

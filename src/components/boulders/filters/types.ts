@@ -1,6 +1,13 @@
 import { Grade } from '../../../types';
 
-export type StatusFilterType = 'all' | 'unsent' | 'sent' | 'projecting' | 'untouched';
+export type StatusFilterType =
+  | 'all'
+  | 'unsent'
+  | 'sent'
+  | 'projecting'
+  | 'untouched'
+  | 'crew-sent'
+  | 'last-chance';
 export type SortByType = 'position' | 'grade-asc' | 'grade-desc' | 'most-sent' | 'least-sent';
 
 export interface BoulderFiltersState {

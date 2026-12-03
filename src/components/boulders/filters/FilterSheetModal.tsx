@@ -6,7 +6,9 @@ import {
   CircleDashed,
   SlidersHorizontal,
   ArrowUpDown,
-  User
+  User,
+  Users,
+  Flame
 } from 'lucide-react';
 import { ModalShell } from '../../ui';
 import { HoldColorFilter } from './HoldColorFilter';
@@ -212,6 +214,34 @@ const FilterSheetModalComponent: React.FC<FilterSheetModalProps> = ({
           >
             <Clock className="w-3.5 h-3.5 text-sky-400 stroke-[2.5] shrink-0" aria-hidden="true" />
             <span>Projects</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSelectStatus('crew-sent')}
+            aria-pressed={filters.statusFilter === 'crew-sent'}
+            className={`col-span-2 min-h-[44px] py-2 px-3 rounded-xl transition-colors text-center flex items-center justify-center gap-1.5 border active-press ${
+              filters.statusFilter === 'crew-sent'
+                ? 'bg-amber-500/20 text-amber-200 border-amber-400/50 shadow-sm'
+                : 'bg-carbon text-slate-300 border-white/[0.08] hover:text-white'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5 text-amber-400 shrink-0" aria-hidden="true" />
+            <span>Crew Sent (2+), Unsent</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSelectStatus('last-chance')}
+            aria-pressed={filters.statusFilter === 'last-chance'}
+            className={`col-span-2 min-h-[44px] py-2 px-3 rounded-xl transition-colors text-center flex items-center justify-center gap-1.5 border active-press ${
+              filters.statusFilter === 'last-chance'
+                ? 'bg-rose-500/20 text-rose-200 border-rose-400/50 shadow-sm'
+                : 'bg-carbon text-slate-300 border-white/[0.08] hover:text-white'
+            }`}
+          >
+            <Flame className="w-3.5 h-3.5 text-rose-400 shrink-0" aria-hidden="true" />
+            <span>Last Chance Projects (5w+)</span>
           </button>
         </div>
       </div>

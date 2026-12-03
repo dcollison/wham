@@ -266,9 +266,14 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
     }
   }, [currentGym, indexes.areasByGym, currentArea]);
 
-  const setCurrentGym = useCallback((gym: Gym) => {
+  const setCurrentGym = useCallback((gym: Gym, overrideArea?: GymArea | null) => {
     setCurrentGymState(gym);
     setStorageString(STORAGE_KEYS.ACTIVE_GYM, gym.id);
+    if (overrideArea !== undefined) {
+      setCurrentAreaState(overrideArea);
+      setStorageString(`wham_active_area_${gym.id}`, overrideArea ? overrideArea.id : 'all');
+      return;
+    }
     const gymAreas = stateRef.current.indexes.areasByGym.get(gym.id) ?? EMPTY_AREAS;
     const savedAreaId = getStorageString(`wham_active_area_${gym.id}`);
     if (savedAreaId === 'all') {
@@ -289,7 +294,7 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
   }, []);
 
   // Hydration, Supabase realtime subscriptions, pending queue flush, and multi-device polling
-  useGymRealtimeSync({
+  const { flushPendingQueue, pendingSyncStatus } = useGymRealtimeSync({
     isDemoMode,
     isNetworkGated,
     stateRef,
@@ -297,6 +302,10 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
     channelRef,
     attemptMutationVersionRef
   });
+
+  const retryPendingSync = useCallback(async () => {
+    await flushPendingQueue(true);
+  }, [flushPendingQueue]);
 
   // Deferred localStorage persistence so rapid taps never block the main thread with repeated 400kB+ JSON.stringify
   useEffect(() => {
@@ -425,7 +434,8 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
       snapshots,
       loading,
       showArchived,
-      orderedActiveBouldersInCurrentArea
+      orderedActiveBouldersInCurrentArea,
+      pendingSyncStatus
     }),
     [
       gyms,
@@ -440,7 +450,8 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
       snapshots,
       loading,
       showArchived,
-      orderedActiveBouldersInCurrentArea
+      orderedActiveBouldersInCurrentArea,
+      pendingSyncStatus
     ]
   );
 
@@ -460,6 +471,7 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
       setCurrentGym,
       setCurrentArea,
       setShowArchived,
+      retryPendingSync,
       ...areaActions,
       ...boulderActions,
       ...attemptActions,
@@ -470,6 +482,7 @@ export const GymProvider: React.FC<{ children: React.ReactNode; isLocked?: boole
     [
       setCurrentGym,
       setCurrentArea,
+      retryPendingSync,
       areaActions,
       boulderActions,
       attemptActions,

@@ -140,12 +140,21 @@ export function readInitialBoulders(): Boulder[] {
   return [];
 }
 
+const EMPTY_PROFILES_MAP: ReadonlyMap<string, Profile> = new Map();
+
 export function readInitialAttempts(): Attempt[] {
   const cached = getStorageJson<Attempt[] | null>(STORAGE_KEYS.ATTEMPTS, null);
-  if (cached && Array.isArray(cached) && cached.length > 0 && !isOldMonolithicAttemptDates(cached)) {
-    return cached;
+  const base =
+    cached && Array.isArray(cached) && cached.length > 0 && !isOldMonolithicAttemptDates(cached)
+      ? cached
+      : [];
+  if (isDemoRequested()) return base;
+  const pendingAttempts = getStorageJson<PendingAttempt[]>(STORAGE_KEYS.PENDING_ATTEMPTS, []);
+  const pendingDeletes = getStorageJson<PendingDelete[]>(STORAGE_KEYS.PENDING_DELETES, []);
+  if (pendingAttempts.length === 0 && !pendingDeletes.some((d) => d.type === 'attempt')) {
+    return base;
   }
-  return [];
+  return mergeRemoteAttemptsWithPending(base, EMPTY_PROFILES_MAP);
 }
 
 export function readInitialComments(): Comment[] {
@@ -166,10 +175,14 @@ export function readInitialFeatureRequests(): FeatureRequest[] {
 
 export function readInitialReviews(): BoulderReview[] {
   const cached = getStorageJson<BoulderReview[] | null>(STORAGE_KEYS.REVIEWS, null);
-  if (cached && Array.isArray(cached) && cached.length > 0) {
-    return cached;
+  const base = cached && Array.isArray(cached) && cached.length > 0 ? cached : [];
+  if (isDemoRequested()) return base;
+  const pendingReviews = getStorageJson<PendingReview[]>(STORAGE_KEYS.PENDING_REVIEWS, []);
+  const pendingDeletes = getStorageJson<PendingDelete[]>(STORAGE_KEYS.PENDING_DELETES, []);
+  if (pendingReviews.length === 0 && !pendingDeletes.some((d) => d.type === 'review')) {
+    return base;
   }
-  return [];
+  return mergeRemoteReviewsWithPending(base, EMPTY_PROFILES_MAP);
 }
 
 /**

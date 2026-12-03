@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, RotateCcw, User } from 'lucide-react';
+import { X, RotateCcw, User, Users, Flame } from 'lucide-react';
 import { HoldSwatch } from '../HoldSwatch';
 import { BoulderFiltersState, SORT_LABELS } from './types';
 
@@ -11,6 +11,7 @@ export interface ActiveFilterChipsProps {
   targetClimberName: string;
   totalBouldersCount: number;
   filteredBouldersCount: number;
+  onClearStatus: () => void;
   onClearGrade: () => void;
   onClearTargetClimber: () => void;
   onClearColour: () => void;
@@ -26,6 +27,7 @@ const ActiveFilterChipsComponent: React.FC<ActiveFilterChipsProps> = ({
   targetClimberName,
   totalBouldersCount,
   filteredBouldersCount,
+  onClearStatus,
   onClearGrade,
   onClearTargetClimber,
   onClearColour,
@@ -49,6 +51,37 @@ const ActiveFilterChipsComponent: React.FC<ActiveFilterChipsProps> = ({
         <strong className="text-white">{filteredBouldersCount}</strong>
         <span>/{totalBouldersCount}</span> <span className="font-sans">climbs</span>
       </span>
+
+      {/* Smart status filter chip (Crew Sent / Last Chance) */}
+      {(filters.statusFilter === 'crew-sent' || filters.statusFilter === 'last-chance') && (
+        <span
+          className={`inline-flex items-center gap-1 pl-2.5 pr-1 py-1 rounded-full text-[11px] font-semibold shrink-0 border ${
+            filters.statusFilter === 'crew-sent'
+              ? 'bg-amber-500/15 text-amber-200 border-amber-500/35'
+              : 'bg-rose-500/15 text-rose-200 border-rose-500/35'
+          }`}
+        >
+          {filters.statusFilter === 'crew-sent' ? (
+            <>
+              <Users className="w-3 h-3 text-amber-400" aria-hidden="true" />
+              <span>Crew Sent (2+)</span>
+            </>
+          ) : (
+            <>
+              <Flame className="w-3 h-3 text-rose-400" aria-hidden="true" />
+              <span>Last Chance (5w+)</span>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={onClearStatus}
+            aria-label="Clear smart status filter"
+            className="relative p-1 rounded-full hover:text-white hover:bg-surface-high transition-colors before:content-[''] before:absolute before:-inset-2"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </span>
+      )}
 
       {/* Custom grade range chip */}
       {isCustomGradeRange && (

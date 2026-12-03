@@ -3,11 +3,17 @@ import { supabase, isSupabaseConfigured, withTimeout } from '../../lib/supabase'
 import type { Attempt, Comment, LogAttemptParams } from '../../types';
 import {
   STORAGE_KEYS,
-  getStorageJson,
-  setStorageJson,
-  type PendingAttempt,
-  type PendingDelete
+  setStorageJson
 } from '../../lib/storage';
+import {
+  bumpPendingAttemptRetry,
+  clearPendingAttemptsFor,
+  clearPendingDeletesFor,
+  enqueuePendingAttempt,
+  enqueuePendingDelete,
+  removeMatchingPendingAttempt,
+  removeMatchingPendingDelete
+} from '../../lib/pendingSync';
 import { isWinterSeriesBoulderId } from '../../lib/winterSeries';
 import { fireAttemptConfetti } from './confetti';
 import { ensureWinterBoulderInSupabase } from './hydration';
@@ -28,7 +34,7 @@ export function useAttemptActions({
   // Log or update an attempt (Flash, Send, Attempt) — supports shared-device crew logging
   const logAttempt = useCallback(
     async ({ boulderId, status, attemptCount, loggedAt, userId }: LogAttemptParams) => {
-      const { currentUser, climbersById, indexes } = stateRef.current;
+      const { currentUser, climbersById, indexes, isDemoMode } = stateRef.current;
       const targetUserId = userId || currentUser?.id;
       if (!targetUserId) return;
 
@@ -66,21 +72,10 @@ export function useAttemptActions({
         return [...filtered, newAttempt];
       });
 
-      const pendingDeletes = getStorageJson<PendingDelete[]>(STORAGE_KEYS.PENDING_DELETES, []);
-      setStorageJson(
-        STORAGE_KEYS.PENDING_DELETES,
-        pendingDeletes.filter(
-          (d) => !(d.type === 'attempt' && d.boulder_id === boulderId && d.user_id === targetUserId)
-        )
-      );
-
-      const pendingAttempts = getStorageJson<PendingAttempt[]>(STORAGE_KEYS.PENDING_ATTEMPTS, []);
-      const filteredPending = pendingAttempts.filter(
-        (p) => !(p.boulder_id === boulderId && p.user_id === targetUserId)
-      );
-      setStorageJson(STORAGE_KEYS.PENDING_ATTEMPTS, [
-        ...filteredPending,
-        {
+      // Non-blocking background sync + offline queue (skipped in Demo Mode so mock logs never pollute live DB)
+      if (!isDemoMode && isSupabaseConfigured && supabase) {
+        clearPendingDeletesFor('attempt', boulderId, targetUserId);
+        enqueuePendingAttempt({
           id: newAttempt.id,
           boulder_id: boulderId,
           user_id: targetUserId,
@@ -89,11 +84,8 @@ export function useAttemptActions({
           logged_at: effectiveLoggedAt,
           timestamp: Date.now(),
           retry_count: 0
-        }
-      ]);
+        });
 
-      // Non-blocking background sync so QuickLog modal closes immediately
-      if (isSupabaseConfigured && supabase) {
         const client = supabase;
         const upsertPayload = {
           boulder_id: boulderId,
@@ -118,23 +110,10 @@ export function useAttemptActions({
               finalError = retry.error;
             }
             if (!finalError) {
-              const currentPending = getStorageJson<PendingAttempt[]>(
-                STORAGE_KEYS.PENDING_ATTEMPTS,
-                []
-              );
-              setStorageJson(
-                STORAGE_KEYS.PENDING_ATTEMPTS,
-                currentPending.filter(
-                  (p) =>
-                    !(
-                      p.boulder_id === boulderId &&
-                      p.user_id === targetUserId &&
-                      p.logged_at === effectiveLoggedAt
-                    )
-                )
-              );
+              removeMatchingPendingAttempt(boulderId, targetUserId, effectiveLoggedAt);
             } else {
               console.warn('Supabase attempt upsert note (queued offline):', finalError.message);
+              bumpPendingAttemptRetry(boulderId, targetUserId, effectiveLoggedAt);
             }
           })
           .catch((err) => {
@@ -142,6 +121,7 @@ export function useAttemptActions({
               'Network timeout or error writing attempt to Supabase (preserved offline):',
               err
             );
+            bumpPendingAttemptRetry(boulderId, targetUserId, effectiveLoggedAt);
           });
       }
     },
@@ -159,23 +139,16 @@ export function useAttemptActions({
         prev.filter((a) => !(a.boulder_id === boulderId && a.user_id === targetUserId))
       );
 
-      const pendingAttempts = getStorageJson<PendingAttempt[]>(STORAGE_KEYS.PENDING_ATTEMPTS, []);
-      setStorageJson(
-        STORAGE_KEYS.PENDING_ATTEMPTS,
-        pendingAttempts.filter(
-          (p) => !(p.boulder_id === boulderId && p.user_id === targetUserId)
-        )
-      );
+      if (!stateRef.current.isDemoMode && isSupabaseConfigured && supabase) {
+        const deleteTimestamp = Date.now();
+        clearPendingAttemptsFor(boulderId, targetUserId);
+        enqueuePendingDelete({
+          type: 'attempt',
+          boulder_id: boulderId,
+          user_id: targetUserId,
+          timestamp: deleteTimestamp
+        });
 
-      const pendingDeletes = getStorageJson<PendingDelete[]>(STORAGE_KEYS.PENDING_DELETES, []);
-      setStorageJson(STORAGE_KEYS.PENDING_DELETES, [
-        ...pendingDeletes.filter(
-          (d) => !(d.type === 'attempt' && d.boulder_id === boulderId && d.user_id === targetUserId)
-        ),
-        { type: 'attempt' as const, boulder_id: boulderId, user_id: targetUserId, timestamp: Date.now() }
-      ]);
-
-      if (isSupabaseConfigured && supabase) {
         withTimeout(
           supabase
             .from('attempts')
@@ -186,21 +159,7 @@ export function useAttemptActions({
         )
           .then(({ error }) => {
             if (!error) {
-              const currentDeletes = getStorageJson<PendingDelete[]>(
-                STORAGE_KEYS.PENDING_DELETES,
-                []
-              );
-              setStorageJson(
-                STORAGE_KEYS.PENDING_DELETES,
-                currentDeletes.filter(
-                  (d) =>
-                    !(
-                      d.type === 'attempt' &&
-                      d.boulder_id === boulderId &&
-                      d.user_id === targetUserId
-                    )
-                )
-              );
+              removeMatchingPendingDelete('attempt', boulderId, targetUserId, deleteTimestamp);
             }
           })
           .catch((err) => {

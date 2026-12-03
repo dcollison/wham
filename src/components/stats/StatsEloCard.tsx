@@ -1,8 +1,9 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import { HelpCircle, Trophy } from 'lucide-react';
-import { Attempt, Boulder, Profile } from '../../types';
+import { Attempt, Boulder, Gym, GymArea, Profile } from '../../types';
 import { indexById } from '../../lib/domainUtils';
 import { computeClimberRating, computeCrewRatings } from '../../lib/ratingEngine';
+import { computeEloUnlockTarget } from '../../lib/smartTargets';
 import { computeGroupDemarcationRows, computeIndividualDemarcationRows } from './selectors';
 import { EloFormBadge, EloPeakCard } from './EloPeakCard';
 import { EloTierProgress } from './EloTierProgress';
@@ -21,6 +22,12 @@ export interface StatsEloCardProps {
   activeColor: string;
   attempts: Attempt[];
   boulders: Boulder[];
+  targetBoulders?: Boulder[];
+  targetAttempts?: Attempt[];
+  displayOrderByBoulderId?: ReadonlyMap<string, number>;
+  areas?: GymArea[];
+  gyms?: Gym[];
+  selectedGymId?: string;
   onSelectBoulder?: (boulder: Boulder) => void;
 }
 
@@ -35,6 +42,12 @@ export const StatsEloCard: React.FC<StatsEloCardProps> = React.memo(
     activeColor,
     attempts,
     boulders,
+    targetBoulders,
+    targetAttempts,
+    displayOrderByBoulderId,
+    areas = [],
+    gyms = [],
+    selectedGymId = 'all',
     onSelectBoulder
   }) => {
     const [showScorecard, setShowScorecard] = useState(false);
@@ -71,6 +84,32 @@ export const StatsEloCard: React.FC<StatsEloCardProps> = React.memo(
       () => (showDemarcations && viewMode === 'my' ? computeIndividualDemarcationRows(activeRating) : []),
       [showDemarcations, viewMode, activeRating]
     );
+
+    const eloUnlockTarget = useMemo(() => {
+      if (viewMode !== 'my' || !targetId || areas.length === 0) return null;
+      return computeEloUnlockTarget({
+        userId: targetId,
+        attempts: targetAttempts ?? attempts,
+        boulders: targetBoulders ?? boulders,
+        areas,
+        gyms,
+        currentGymId: selectedGymId !== 'all' ? selectedGymId : undefined,
+        displayOrderByBoulderId,
+        rating: activeRating
+      });
+    }, [
+      viewMode,
+      targetId,
+      targetAttempts,
+      attempts,
+      targetBoulders,
+      boulders,
+      areas,
+      gyms,
+      selectedGymId,
+      displayOrderByBoulderId,
+      activeRating
+    ]);
 
     const handleSelectClimberFromCrew = useCallback(
       (climberId: string) => {
@@ -147,6 +186,8 @@ export const StatsEloCard: React.FC<StatsEloCardProps> = React.memo(
 
             <EloTierProgress
               rating={activeRating}
+              eloUnlockTarget={eloUnlockTarget}
+              onSelectBoulder={onSelectBoulder}
               showDemarcations={showDemarcations}
               onToggleDemarcations={handleToggleDemarcations}
               demarcationsSlot={

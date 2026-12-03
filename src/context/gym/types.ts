@@ -18,6 +18,7 @@ import type {
   SmileyRating
 } from '../../types';
 import type { LocalSnapshotMeta, WhamBackupData } from '../../lib/backup';
+import type { PendingSyncStatus } from '../../lib/pendingSync';
 
 export interface AddBoulderParams {
   gymId: string;
@@ -117,12 +118,14 @@ export interface GymDataContextValue {
   loading: boolean;
   showArchived: boolean;
   orderedActiveBouldersInCurrentArea: Boulder[];
+  pendingSyncStatus: PendingSyncStatus;
 }
 
 export interface GymActionsContextValue {
-  setCurrentGym: (gym: Gym) => void;
+  setCurrentGym: (gym: Gym, overrideArea?: GymArea | null) => void;
   setCurrentArea: (area: GymArea | null) => void;
   setShowArchived: (show: boolean | ((prev: boolean) => boolean)) => void;
+  retryPendingSync: () => Promise<void>;
   toggleAreaCompWall: (areaId: string, isCompWall: boolean) => Promise<void>;
   logAttempt: (params: LogAttemptParams) => Promise<void>;
   deleteAttempt: (boulderId: string, userId?: string) => Promise<void>;

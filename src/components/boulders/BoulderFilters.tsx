@@ -23,6 +23,8 @@ export interface BoulderFiltersProps {
   currentUserId?: string;
   totalBouldersCount: number;
   filteredBouldersCount: number;
+  crewSentCount?: number;
+  lastChanceCount?: number;
 }
 
 const BoulderFiltersComponent: React.FC<BoulderFiltersProps> = ({
@@ -34,7 +36,9 @@ const BoulderFiltersComponent: React.FC<BoulderFiltersProps> = ({
   climbers,
   currentUserId,
   totalBouldersCount,
-  filteredBouldersCount
+  filteredBouldersCount,
+  crewSentCount = 0,
+  lastChanceCount = 0
 }) => {
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const { climbersById } = useAuthState();
@@ -131,6 +135,10 @@ const BoulderFiltersComponent: React.FC<BoulderFiltersProps> = ({
     [onUpdateFilters]
   );
 
+  const handleClearStatus = useCallback(() => {
+    onUpdateFilters((prev) => ({ ...prev, statusFilter: 'all' }));
+  }, [onUpdateFilters]);
+
   const handleClearGrade = useCallback(() => {
     handleSelectPreset(null, null);
   }, [handleSelectPreset]);
@@ -155,6 +163,9 @@ const BoulderFiltersComponent: React.FC<BoulderFiltersProps> = ({
         activePreset={activePreset}
         activeColor={activeColor}
         modalActiveFiltersCount={modalActiveFiltersCount}
+        crewSentCount={crewSentCount}
+        lastChanceCount={lastChanceCount}
+        targetClimberName={targetClimberName}
         onSelectStatus={handleSelectStatus}
         onSelectPreset={handleSelectPreset}
         onOpenModal={handleOpenModal}
@@ -168,6 +179,7 @@ const BoulderFiltersComponent: React.FC<BoulderFiltersProps> = ({
         targetClimberName={targetClimberName}
         totalBouldersCount={totalBouldersCount}
         filteredBouldersCount={filteredBouldersCount}
+        onClearStatus={handleClearStatus}
         onClearGrade={handleClearGrade}
         onClearTargetClimber={handleClearTargetClimber}
         onClearColour={handleClearColour}

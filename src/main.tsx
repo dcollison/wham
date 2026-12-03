@@ -6,6 +6,9 @@ import { GymProvider } from './context/GymContext';
 import './index.css';
 
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { registerServiceWorker } from './lib/pwa';
+
+registerServiceWorker();
 
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>

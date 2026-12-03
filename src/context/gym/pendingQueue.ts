@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   supabase,
   isSupabaseConfigured,
@@ -8,11 +8,22 @@ import {
 import {
   STORAGE_KEYS,
   getStorageJson,
-  setStorageJson,
   type PendingAttempt,
   type PendingDelete,
   type PendingReview
 } from '../../lib/storage';
+import {
+  PENDING_QUEUE_CHANGED_EVENT,
+  bumpPendingAttemptRetry,
+  bumpPendingReviewRetry,
+  getPendingSyncSummary,
+  removeMatchingPendingAttempt,
+  removeMatchingPendingDelete,
+  removeMatchingPendingReview,
+  type PendingQueueChangeDetail,
+  type PendingSyncStatus,
+  type PendingSyncSummary
+} from '../../lib/pendingSync';
 import { isWinterSeriesBoulderId } from '../../lib/winterSeries';
 import { ensureWinterBoulderInSupabase } from './hydration';
 import type { GymStateRef } from './types';
@@ -23,31 +34,76 @@ interface UsePendingQueueFlushParams {
   stateRef: GymStateRef;
 }
 
+export interface PendingQueueController {
+  flushPendingQueue: (force?: boolean) => Promise<void>;
+  pendingSyncStatus: PendingSyncStatus;
+}
+
 /**
  * Manages the offline mutation retry queue for attempts, reviews, and deletes.
- * Automatically flushes when returning online and every 30s if queued items exist.
+ * Automatically flushes when returning online and every 30s if queued items exist,
+ * and exposes live reactive sync status + manual retry for the header pill.
  */
 export function usePendingQueueFlush({
   isDemoMode,
   isNetworkGated,
   stateRef
-}: UsePendingQueueFlushParams): () => Promise<void> {
+}: UsePendingQueueFlushParams): PendingQueueController {
   const isFlushingRef = useRef(false);
+  const [isFlushing, setIsFlushing] = useState(false);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [summary, setSummary] = useState<PendingSyncSummary>(() => getPendingSyncSummary());
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const [lastSyncedCount, setLastSyncedCount] = useState<number>(0);
 
-  const flushPendingQueue = useCallback(async () => {
-    if (isFlushingRef.current) return;
-    if (isNetworkGated || !isSupabaseConfigured || !supabase || isDemoMode || isDemoRequested()) {
-      return;
+  const syncedBatchCountRef = useRef<number>(0);
+
+  const refreshSummary = useCallback((syncedDelta = 0) => {
+    const next = getPendingSyncSummary();
+    if (syncedDelta > 0) {
+      syncedBatchCountRef.current += syncedDelta;
     }
-    if (typeof window !== 'undefined' && !navigator.onLine) return;
+    if (next.totalCount === 0 && syncedBatchCountRef.current > 0) {
+      const drainedCount = syncedBatchCountRef.current;
+      syncedBatchCountRef.current = 0;
+      setLastSyncedAt(Date.now());
+      setLastSyncedCount(drainedCount);
+    }
+    setSummary((prev) =>
+      prev.attemptsCount === next.attemptsCount &&
+      prev.reviewsCount === next.reviewsCount &&
+      prev.deletesCount === next.deletesCount &&
+      prev.totalCount === next.totalCount &&
+      prev.hasRetryFailures === next.hasRetryFailures
+        ? prev
+        : next
+    );
+  }, []);
 
-    const client = supabase;
-    isFlushingRef.current = true;
-    try {
-      // 1. Pending deletes first
-      const pendingDeletes = getStorageJson<PendingDelete[]>(STORAGE_KEYS.PENDING_DELETES, []);
-      if (pendingDeletes.length > 0) {
-        const remainingDeletes: PendingDelete[] = [];
+  const flushPendingQueue = useCallback(
+    async (force = false) => {
+      if (isFlushingRef.current) return;
+      if (isNetworkGated || !isSupabaseConfigured || !supabase || isDemoMode || isDemoRequested()) {
+        return;
+      }
+      if (!force && typeof window !== 'undefined' && !navigator.onLine) return;
+
+      const initialSummary = getPendingSyncSummary();
+      if (initialSummary.totalCount === 0) {
+        refreshSummary();
+        return;
+      }
+
+      const client = supabase;
+      isFlushingRef.current = true;
+      setIsFlushing(true);
+      let anySucceeded = false;
+
+      try {
+        // 1. Pending deletes first (atomic per-item removal preserves concurrent taps)
+        const pendingDeletes = getStorageJson<PendingDelete[]>(STORAGE_KEYS.PENDING_DELETES, []);
         for (const item of pendingDeletes) {
           try {
             const table = item.type === 'attempt' ? 'attempts' : 'boulder_reviews';
@@ -59,18 +115,17 @@ export function usePendingQueueFlush({
               6000,
               `Sync delete ${item.type} timed out`
             );
-            if (error) remainingDeletes.push(item);
+            if (!error) {
+              anySucceeded = true;
+              removeMatchingPendingDelete(item.type, item.boulder_id, item.user_id, item.timestamp);
+            }
           } catch {
-            remainingDeletes.push(item);
+            // Leave queued for next retry
           }
         }
-        setStorageJson(STORAGE_KEYS.PENDING_DELETES, remainingDeletes);
-      }
 
-      // 2. Pending attempts
-      const pendingAttempts = getStorageJson<PendingAttempt[]>(STORAGE_KEYS.PENDING_ATTEMPTS, []);
-      if (pendingAttempts.length > 0) {
-        const remainingAttempts: PendingAttempt[] = [];
+        // 2. Pending attempts
+        const pendingAttempts = getStorageJson<PendingAttempt[]>(STORAGE_KEYS.PENDING_ATTEMPTS, []);
         for (const item of pendingAttempts) {
           const payload = {
             boulder_id: item.boulder_id,
@@ -95,21 +150,20 @@ export function usePendingQueueFlush({
               );
               error = retryRes.error;
             }
-            if (error) {
+            if (!error) {
+              anySucceeded = true;
+              removeMatchingPendingAttempt(item.boulder_id, item.user_id, item.logged_at);
+            } else {
               console.warn('Pending attempt sync error:', error.message);
-              remainingAttempts.push({ ...item, retry_count: item.retry_count + 1 });
+              bumpPendingAttemptRetry(item.boulder_id, item.user_id, item.logged_at);
             }
           } catch {
-            remainingAttempts.push({ ...item, retry_count: item.retry_count + 1 });
+            bumpPendingAttemptRetry(item.boulder_id, item.user_id, item.logged_at);
           }
         }
-        setStorageJson(STORAGE_KEYS.PENDING_ATTEMPTS, remainingAttempts);
-      }
 
-      // 3. Pending reviews
-      const pendingReviews = getStorageJson<PendingReview[]>(STORAGE_KEYS.PENDING_REVIEWS, []);
-      if (pendingReviews.length > 0) {
-        const remainingReviews: PendingReview[] = [];
+        // 3. Pending reviews
+        const pendingReviews = getStorageJson<PendingReview[]>(STORAGE_KEYS.PENDING_REVIEWS, []);
         for (const item of pendingReviews) {
           const payload = {
             boulder_id: item.boulder_id,
@@ -137,39 +191,105 @@ export function usePendingQueueFlush({
               );
               error = retryRes.error;
             }
-            if (error) {
-              remainingReviews.push({ ...item, retry_count: item.retry_count + 1 });
+            if (!error) {
+              anySucceeded = true;
+              removeMatchingPendingReview(item.boulder_id, item.user_id, item.updated_at);
+            } else {
+              bumpPendingReviewRetry(item.boulder_id, item.user_id, item.updated_at);
             }
           } catch {
-            remainingReviews.push({ ...item, retry_count: item.retry_count + 1 });
+            bumpPendingReviewRetry(item.boulder_id, item.user_id, item.updated_at);
           }
         }
-        setStorageJson(STORAGE_KEYS.PENDING_REVIEWS, remainingReviews);
+      } finally {
+        if (anySucceeded) {
+          setIsOnline(true);
+        }
+        isFlushingRef.current = false;
+        setIsFlushing(false);
+        refreshSummary();
       }
-    } finally {
-      isFlushingRef.current = false;
-    }
-  }, [isDemoMode, isNetworkGated, stateRef]);
+    },
+    [isDemoMode, isNetworkGated, stateRef, refreshSummary]
+  );
 
+  // Reactive queue & network status listeners
   useEffect(() => {
-    if (isNetworkGated) return;
-    const handleOnline = () => {
-      void flushPendingQueue();
+    refreshSummary();
+
+    const handleQueueChanged = (e: Event) => {
+      const detail = (e as CustomEvent<PendingQueueChangeDetail>).detail;
+      const syncedDelta =
+        detail && typeof detail.syncedDelta === 'number' ? detail.syncedDelta : 0;
+      refreshSummary(syncedDelta);
     };
+    const handleStorage = (e: StorageEvent) => {
+      if (
+        !e.key ||
+        e.key === STORAGE_KEYS.PENDING_ATTEMPTS ||
+        e.key === STORAGE_KEYS.PENDING_REVIEWS ||
+        e.key === STORAGE_KEYS.PENDING_DELETES
+      ) {
+        refreshSummary();
+      }
+    };
+    const handleOnline = () => {
+      setIsOnline(true);
+      if (!isNetworkGated) {
+        void flushPendingQueue();
+      }
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && !isNetworkGated && navigator.onLine) {
+        setIsOnline(true);
+        const current = getPendingSyncSummary();
+        if (current.totalCount > 0) {
+          void flushPendingQueue();
+        }
+      }
+    };
+
+    window.addEventListener(PENDING_QUEUE_CHANGED_EVENT, handleQueueChanged);
+    window.addEventListener('storage', handleStorage);
     window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     const interval = setInterval(() => {
-      const pendingAttempts = getStorageJson<PendingAttempt[]>(STORAGE_KEYS.PENDING_ATTEMPTS, []);
-      const pendingReviews = getStorageJson<PendingReview[]>(STORAGE_KEYS.PENDING_REVIEWS, []);
-      const pendingDeletes = getStorageJson<PendingDelete[]>(STORAGE_KEYS.PENDING_DELETES, []);
-      if (pendingAttempts.length > 0 || pendingReviews.length > 0 || pendingDeletes.length > 0) {
+      if (isNetworkGated) return;
+      const current = getPendingSyncSummary();
+      if (current.totalCount > 0) {
         void flushPendingQueue();
       }
     }, 30000);
+
     return () => {
+      window.removeEventListener(PENDING_QUEUE_CHANGED_EVENT, handleQueueChanged);
+      window.removeEventListener('storage', handleStorage);
       window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       clearInterval(interval);
     };
-  }, [isNetworkGated, flushPendingQueue]);
+  }, [isNetworkGated, flushPendingQueue, refreshSummary]);
 
-  return flushPendingQueue;
+  const canSyncRemote = !isDemoMode && isSupabaseConfigured;
+
+  const pendingSyncStatus = useMemo<PendingSyncStatus>(
+    () => ({
+      pendingCount: canSyncRemote ? summary.totalCount : 0,
+      pendingAttemptsCount: canSyncRemote ? summary.attemptsCount : 0,
+      hasRetryFailures: canSyncRemote ? summary.hasRetryFailures : false,
+      isFlushing,
+      isOnline,
+      lastSyncedAt,
+      lastSyncedCount
+    }),
+    [canSyncRemote, summary, isFlushing, isOnline, lastSyncedAt, lastSyncedCount]
+  );
+
+  return { flushPendingQueue, pendingSyncStatus };
 }

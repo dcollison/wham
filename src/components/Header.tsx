@@ -17,8 +17,10 @@ import {
   Loader2
 } from 'lucide-react';
 import { WhamBadge } from './WhamLogo';
+import { SyncStatusPill } from './SyncStatusPill';
 import { computeAreaResetInfoMap } from '../lib/resetStatus';
 import { isWinterSeriesAreaId, isWinterRoundActiveForArea } from '../lib/winterSeries';
+import type { PendingSyncStatus } from '../lib/pendingSync';
 
 export interface HeaderProps {
   currentTab?: AppTab;
@@ -43,6 +45,8 @@ export interface HeaderProps {
   onToggleAreaCompWall?: (areaId: string, isCompWall: boolean) => Promise<void>;
   isDemoMode: boolean;
   isSyncing?: boolean;
+  pendingSyncStatus?: PendingSyncStatus;
+  onRetryPendingSync?: () => Promise<void> | void;
 }
 
 const HeaderComponent: React.FC<HeaderProps> = ({
@@ -66,7 +70,9 @@ const HeaderComponent: React.FC<HeaderProps> = ({
   onToggleShowArchived,
   onToggleAreaCompWall,
   isDemoMode,
-  isSyncing = false
+  isSyncing = false,
+  pendingSyncStatus,
+  onRetryPendingSync
 }) => {
   const activeColor = currentUser?.accent_color || '#F59E0B';
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState<boolean>(false);
@@ -200,6 +206,11 @@ const HeaderComponent: React.FC<HeaderProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Offline Pending Queue Sync Pill (visible across all tabs whenever items are queued or just synced) */}
+      {!isDemoMode && pendingSyncStatus && onRetryPendingSync && (
+        <SyncStatusPill status={pendingSyncStatus} onRetry={onRetryPendingSync} />
+      )}
 
       {/* Area Tabs Slider & Boulder Controls (Only on Boulders tab) */}
       {currentTab === 'boulders' && (

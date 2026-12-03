@@ -33,7 +33,7 @@ import {
   normalizeBoulders,
   persistAttemptsCache
 } from './hydration';
-import { usePendingQueueFlush } from './pendingQueue';
+import { usePendingQueueFlush, type PendingQueueController } from './pendingQueue';
 import { subscribeGymRealtimeChannel } from './realtimeChannel';
 import type {
   GymChannelRef,
@@ -109,8 +109,12 @@ export function useGymRealtimeSync({
   setters,
   channelRef,
   attemptMutationVersionRef
-}: UseGymRealtimeSyncParams): { flushPendingQueue: () => Promise<void> } {
-  const flushPendingQueue = usePendingQueueFlush({ isDemoMode, isNetworkGated, stateRef });
+}: UseGymRealtimeSyncParams): PendingQueueController {
+  const { flushPendingQueue, pendingSyncStatus } = usePendingQueueFlush({
+    isDemoMode,
+    isNetworkGated,
+    stateRef
+  });
 
   // Initial hydration (Supabase or lazy offline seedData) + Realtime channel subscription
   useEffect(() => {
@@ -547,5 +551,5 @@ export function useGymRealtimeSync({
     };
   }, [isDemoMode, isNetworkGated, setters, stateRef, attemptMutationVersionRef]);
 
-  return { flushPendingQueue };
+  return { flushPendingQueue, pendingSyncStatus };
 }
