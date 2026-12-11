@@ -74,6 +74,32 @@ export interface ClimberRating {
   eloDropFromPeak: number; // Points below peakElo (0 when at peak, dormant above peak, or no sends ever)
 }
 
+export interface EloArcPoint {
+  dateKey: string; // YYYY-MM-DD
+  timestamp: string; // ISO string
+  elo: number;
+  isPeak: boolean;
+  isProvisional: boolean;
+}
+
+export interface ClimberEloArc {
+  userId: string;
+  startElo: number | null;
+  startDate: string | null;
+  peakElo: number | null;
+  peakRawElo?: number;
+  peakDate: string | null;
+  peakTitle: string | null;
+  peakGradeEquivalent: string | null;
+  peakPercentile: number | null;
+  peakTopPercentile: number | null;
+  peakIsProvisional: boolean;
+  currentElo: number;
+  eloGainFromStartToPeak: number;
+  isAtPeak: boolean;
+  points: EloArcPoint[];
+}
+
 const WINDOW_DAYS = 60;
 const WINDOW_MS = WINDOW_DAYS * MS_PER_DAY;
 const TOP_SEND_LIMIT = TOP_15_WEIGHTS.length;
@@ -291,17 +317,12 @@ function computeHistoricalPeakElo(
   };
 }
 
-/**
- * Internal fast-path that operates on pre-indexed boulders and user-scoped attempts.
- */
-function computeClimberRatingIndexed(
+function collectUserCompactSends(
   userId: string,
   userAttempts: readonly Attempt[],
   boulderMap: ReadonlyMap<string, Boulder>,
-  profile?: Profile,
-  referenceDate: Date = new Date()
-): ClimberRating {
-  const referenceTime = Number.isNaN(referenceDate.getTime()) ? Date.now() : referenceDate.getTime();
+  referenceTime: number
+): { allUserSends: CompactSend[]; currentWindowSends: CompactSend[] } {
   const cutoffTime = referenceTime - WINDOW_MS;
 
   // Deduplicate by boulder across all valid non-comp sends <= referenceTime (parse each date once)
@@ -355,11 +376,30 @@ function computeClimberRatingIndexed(
     }
   });
 
-  // Sort chronologically for peak window sweep
   allUserSends.sort((a, b) => a.sendTime - b.sendTime);
+  currentWindowSends.sort((a, b) => b.sendElo - a.sendElo);
+  return { allUserSends, currentWindowSends };
+}
+
+/**
+ * Internal fast-path that operates on pre-indexed boulders and user-scoped attempts.
+ */
+function computeClimberRatingIndexed(
+  userId: string,
+  userAttempts: readonly Attempt[],
+  boulderMap: ReadonlyMap<string, Boulder>,
+  profile?: Profile,
+  referenceDate: Date = new Date()
+): ClimberRating {
+  const referenceTime = Number.isNaN(referenceDate.getTime()) ? Date.now() : referenceDate.getTime();
+  const { allUserSends, currentWindowSends } = collectUserCompactSends(
+    userId,
+    userAttempts,
+    boulderMap,
+    referenceTime
+  );
 
   // Score current 60-day window
-  currentWindowSends.sort((a, b) => b.sendElo - a.sendElo);
   const currentScore = scoreSortedWindowDesc(currentWindowSends);
   const calculatedElo = currentScore.elo;
   const uncappedElo = currentScore.rawElo ?? calculatedElo;
@@ -472,4 +512,172 @@ export function computeCrewRatings(
     computeClimberRatingIndexed(c.id, attemptsByUser.get(c.id) ?? [], boulderMap, c, referenceDate)
   );
   return ratings.sort((a, b) => b.elo - a.elo);
+}
+
+function toLocalDateKey(ms: number): string {
+  const d = new Date(ms);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function getSendLocalDateKey(loggedAt: string, sendTime: number): string {
+  const trimmed = loggedAt.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return toLocalDateKey(sendTime);
+}
+
+/**
+ * Computes a climber's chronological rolling 60-day Elo arc from first send session
+ * through their historical peak (matching `computeClimberRating` peakElo identically).
+ */
+export function computeClimberEloArc(
+  userId: string,
+  attempts: Attempt[],
+  boulders: Boulder[],
+  referenceDate: Date = new Date()
+): ClimberEloArc {
+  const referenceTime = Number.isNaN(referenceDate.getTime()) ? Date.now() : referenceDate.getTime();
+  const boulderMap = indexById(boulders);
+  const { allUserSends, currentWindowSends } = collectUserCompactSends(
+    userId,
+    attempts,
+    boulderMap,
+    referenceTime
+  );
+
+  const currentScore = scoreSortedWindowDesc(currentWindowSends);
+  if (allUserSends.length === 0) {
+    return {
+      userId,
+      startElo: null,
+      startDate: null,
+      peakElo: null,
+      peakRawElo: undefined,
+      peakDate: null,
+      peakTitle: null,
+      peakGradeEquivalent: null,
+      peakPercentile: null,
+      peakTopPercentile: null,
+      peakIsProvisional: false,
+      currentElo: currentScore.elo,
+      eloGainFromStartToPeak: 0,
+      isAtPeak: false,
+      points: []
+    };
+  }
+
+  const peak = computeHistoricalPeakElo(allUserSends, referenceTime);
+
+  // Sample rolling 60-day Elo at the end of each distinct local session day
+  const sessionEndByDate = new Map<string, number>();
+  const dateKeyBySendTime = new Map<number, string>();
+  for (let i = 0; i < allUserSends.length; i++) {
+    const s = allUserSends[i];
+    const dateKey = getSendLocalDateKey(s.loggedAt, s.sendTime);
+    dateKeyBySendTime.set(s.sendTime, dateKey);
+    const prevTime = sessionEndByDate.get(dateKey);
+    if (prevTime === undefined || s.sendTime > prevTime) {
+      sessionEndByDate.set(dateKey, s.sendTime);
+    }
+  }
+  const sessionEndTimes = Array.from(sessionEndByDate.entries())
+    .map(([dateKey, time]) => ({ dateKey, time }))
+    .sort((a, b) => a.time - b.time || a.dateKey.localeCompare(b.dateKey));
+
+  const activeDesc: CompactSend[] = [];
+  let left = 0;
+  let right = 0;
+  const points: EloArcPoint[] = [];
+
+  for (let i = 0; i < sessionEndTimes.length; i++) {
+    const { dateKey, time } = sessionEndTimes[i];
+    while (right < allUserSends.length && allUserSends[right].sendTime <= time) {
+      insertDescending(activeDesc, allUserSends[right]);
+      right++;
+    }
+    const windowCutoff = time - WINDOW_MS;
+    while (left < right && allUserSends[left].sendTime < windowCutoff) {
+      removeDescending(activeDesc, allUserSends[left]);
+      left++;
+    }
+    if (activeDesc.length === 0) continue;
+    const score = scoreSortedWindowDesc(activeDesc);
+    points.push({
+      dateKey,
+      timestamp: new Date(time).toISOString(),
+      elo: score.elo,
+      isPeak: false,
+      isProvisional: score.isProvisional
+    });
+  }
+
+  // Ensure exact peak point from computeHistoricalPeakElo is represented & marked
+  if (peak.peakElo !== null && peak.peakDate) {
+    const peakTime = new Date(peak.peakDate).getTime();
+    const peakDateKey = dateKeyBySendTime.get(peakTime) ?? toLocalDateKey(peakTime);
+    const matchedIdx = points.findIndex(
+      (p) => p.dateKey === peakDateKey || p.timestamp === peak.peakDate
+    );
+    if (matchedIdx >= 0) {
+      if (peak.peakElo > points[matchedIdx].elo) {
+        points[matchedIdx] = {
+          ...points[matchedIdx],
+          elo: peak.peakElo,
+          isProvisional: peak.peakIsProvisional
+        };
+      }
+      points[matchedIdx].isPeak = true;
+    } else {
+      const peakPoint: EloArcPoint = {
+        dateKey: peakDateKey,
+        timestamp: peak.peakDate,
+        elo: peak.peakElo,
+        isPeak: true,
+        isProvisional: peak.peakIsProvisional
+      };
+      const insertAt = points.findIndex((p) => new Date(p.timestamp).getTime() > peakTime);
+      if (insertAt === -1) {
+        points.push(peakPoint);
+      } else {
+        points.splice(insertAt, 0, peakPoint);
+      }
+    }
+  }
+
+  const startElo = points.length > 0 ? points[0].elo : peak.peakElo;
+  const startDate = points.length > 0 ? points[0].timestamp : peak.peakDate;
+  const peakScoreForPercentile =
+    peak.peakRawElo !== undefined && peak.peakElo !== null && peak.peakRawElo > peak.peakElo
+      ? peak.peakRawElo
+      : peak.peakElo;
+  const peakPercentile =
+    peakScoreForPercentile !== null ? calculateClimberPercentile(peakScoreForPercentile) : null;
+  const peakTopPercentile =
+    peakPercentile !== null ? Math.max(0.1, Math.round((100 - peakPercentile) * 10) / 10) : null;
+
+  const isAtPeak =
+    currentWindowSends.length > 0 && peak.peakElo !== null && currentScore.elo >= peak.peakElo;
+
+  return {
+    userId,
+    startElo,
+    startDate,
+    peakElo: peak.peakElo,
+    peakRawElo: peak.peakRawElo,
+    peakDate: peak.peakDate,
+    peakTitle: peak.peakTitle,
+    peakGradeEquivalent: peak.peakGradeEquivalent,
+    peakPercentile,
+    peakTopPercentile,
+    peakIsProvisional: peak.peakIsProvisional,
+    currentElo: currentScore.elo,
+    eloGainFromStartToPeak:
+      peak.peakElo !== null && startElo !== null ? Math.max(0, peak.peakElo - startElo) : 0,
+    isAtPeak,
+    points
+  };
 }

@@ -15,6 +15,7 @@ import { getAreaResetInfo } from './lib/resetStatus';
 const loadCrewFeedView = () => import('./components/feed/CrewFeedView').then((m) => ({ default: m.CrewFeedView }));
 const loadCompLeaderboard = () => import('./components/leaderboard/CompLeaderboard').then((m) => ({ default: m.CompLeaderboard }));
 const loadStatsDashboard = () => import('./components/stats/StatsDashboard').then((m) => ({ default: m.StatsDashboard }));
+const loadWrappedView = () => import('./components/wrapped/WrappedView').then((m) => ({ default: m.WrappedView }));
 const loadCircleView = () => import('./components/settings/CircleView').then((m) => ({ default: m.CircleView }));
 const loadQuickLogModal = () => import('./components/boulders/QuickLogModal').then((m) => ({ default: m.QuickLogModal }));
 const loadBoulderDetailModal = () => import('./components/boulders/BoulderDetailModal').then((m) => ({ default: m.BoulderDetailModal }));
@@ -25,6 +26,7 @@ const loadAreaResetModal = () => import('./components/boulders/AreaResetModal').
 const CrewFeedView = React.lazy(loadCrewFeedView);
 const CompLeaderboard = React.lazy(loadCompLeaderboard);
 const StatsDashboard = React.lazy(loadStatsDashboard);
+const WrappedView = React.lazy(loadWrappedView);
 const CircleView = React.lazy(loadCircleView);
 
 const QuickLogModal = React.lazy(loadQuickLogModal);
@@ -37,6 +39,7 @@ const TAB_PREFETCHERS: Partial<Record<import('./hooks/useHashRoute').AppTab, () 
   beta: loadCrewFeedView,
   comp: loadCompLeaderboard,
   stats: loadStatsDashboard,
+  wrapped: loadWrappedView,
   settings: loadCircleView
 };
 
@@ -115,6 +118,7 @@ export function App() {
         if (cancelled) return;
         void loadCrewFeedView();
         void loadStatsDashboard();
+        void loadWrappedView();
         void loadCircleView();
       }, 1500);
     };
@@ -231,6 +235,15 @@ export function App() {
             <StatsDashboard
               boulders={boulders} attempts={attempts} climbers={climbers} gyms={gyms} areas={areas}
               currentUserId={currentUser?.id} onSelectBoulder={handleOpenDetails} reviews={reviews}
+            />
+          </React.Suspense>
+        )}
+
+        {currentTab === 'wrapped' && (
+          <React.Suspense fallback={<TabLoadingFallback />}>
+            <WrappedView
+              boulders={boulders} attempts={attempts} climbers={climbers} gyms={gyms} areas={areas}
+              currentUserId={currentUser?.id} onSelectBoulder={handleOpenDetails}
             />
           </React.Suspense>
         )}

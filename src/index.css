@@ -82,6 +82,14 @@
   background: #343E54;
 }
 
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* Snappy tactile spring touch feedback (Linear / iOS haptic aesthetic) */
 .active-press {
   transition: transform 0.14s cubic-bezier(0.2, 0, 0, 1), opacity 0.14s ease;
@@ -142,6 +150,19 @@
   animation: zoomIn95 0.18s cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
+@keyframes wrappedGlowPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.38), 0 0 14px rgba(245, 158, 11, 0.24);
+  }
+  50% {
+    box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.72), 0 0 22px rgba(245, 158, 11, 0.45);
+  }
+}
+
+.wrapped-nav-glow {
+  animation: wrappedGlowPulse 2.8s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
@@ -158,7 +179,8 @@
   .animate-pop,
   .animate-in.fade-in,
   .animate-in.slide-in-from-bottom-6,
-  .animate-in.zoom-in-95 {
+  .animate-in.zoom-in-95,
+  .wrapped-nav-glow {
     animation: none;
   }
   .active-press:active {

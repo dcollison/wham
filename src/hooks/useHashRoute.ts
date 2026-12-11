@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 
-export type AppTab = 'boulders' | 'beta' | 'comp' | 'stats' | 'settings';
+export type AppTab = 'boulders' | 'beta' | 'comp' | 'stats' | 'wrapped' | 'settings';
 export type SettingsSubTab = 'crew' | 'backups' | 'storage' | 'ideas';
 
 export interface HashRouteState {
@@ -23,6 +23,10 @@ export function parseHashRoute(rawHash: string): HashRouteState {
     hash.includes('series')
   ) {
     return { tab: 'comp', settingsTab: 'crew' };
+  }
+
+  if (hash.includes('wrapped') || hash.includes('recap') || hash.includes('rewind')) {
+    return { tab: 'wrapped', settingsTab: 'crew' };
   }
 
   if (hash.includes('stats') || hash.includes('analytics')) {
@@ -77,6 +81,8 @@ export function getHashForRoute(tab: AppTab, settingsTab: SettingsSubTab = 'crew
       return '#/comp';
     case 'stats':
       return '#/stats';
+    case 'wrapped':
+      return '#/wrapped';
     case 'settings':
       if (settingsTab === 'ideas') return '#/ideas';
       if (settingsTab === 'backups') return '#/backup';
