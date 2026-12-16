@@ -24,6 +24,7 @@ import {
   shareStoryFile
 } from '../src/lib/wrappedStoryCard';
 import {
+  STORY_ANIMATION_SETTLE_MS,
   STORY_VIDEO_DURATION_MS,
   clamp01,
   computeSparklinePeakPop,
@@ -40,7 +41,8 @@ import {
   MP4_MIME_CANDIDATES,
   canRecordAnimatedStoryVideo,
   getSupportedStoryVideoMimeType,
-  getVideoFilenameForModel
+  getVideoFilenameForModel,
+  supportsWebCodecsVideoEncoding
 } from '../src/lib/wrappedStoryVideo';
 import {
   INITIAL_AREAS,
@@ -868,11 +870,18 @@ verifyCanvasRender('darkSpotlightStory', darkSpotlightStory);
   assert(easeInOutCubic(0) === 0 && easeInOutCubic(1) === 1, 'easeInOutCubic endpoints');
   assert(easeOutBack(0) === 0 && easeOutBack(1) === 1 && easeOutBack(0.65) > 1, 'easeOutBack endpoints & overshoot');
 
-  // 9B. Timeline choreography progression & exact resting parity
+  // 9B. Timeline choreography progression & exact resting parity (20s total with extended linger hold)
+  assert(STORY_VIDEO_DURATION_MS === 20000, `Expected 20s video duration, got ${STORY_VIDEO_DURATION_MS}ms`);
+  assert(
+    STORY_ANIMATION_SETTLE_MS > 3800 && STORY_ANIMATION_SETTLE_MS < STORY_VIDEO_DURATION_MS,
+    `Expected animation settle before 20s linger hold, got ${STORY_ANIMATION_SETTLE_MS}ms`
+  );
   const animStart = computeStoryAnimationState(0);
   const animMidKpi = computeStoryAnimationState(1050);
   const animMidSpark = computeStoryAnimationState(2300);
   const animMidDna = computeStoryAnimationState(2920);
+  const animSettled = computeStoryAnimationState(STORY_ANIMATION_SETTLE_MS);
+  const animMidLinger = computeStoryAnimationState(12000);
   const animEnd = computeStoryAnimationState(STORY_VIDEO_DURATION_MS);
   const animOver = computeStoryAnimationState(STORY_VIDEO_DURATION_MS + 5000);
   const animNaN = computeStoryAnimationState(Number.NaN);
@@ -882,17 +891,24 @@ verifyCanvasRender('darkSpotlightStory', darkSpotlightStory);
   assert(animMidKpi.kpis[0].alpha > animMidKpi.kpis[3].alpha, 'KPI tiles must stagger in order');
   assert(animMidSpark.sparklineDraw > 0 && animMidSpark.sparklineDraw < 1, 'Sparkline must be actively tracing mid-timeline');
   assert(animMidDna.dnaTiles[0].alpha > animMidDna.dnaTiles[3].alpha, 'DNA tiles must stagger in order');
-  assert(
-    animEnd.progress === 1 &&
-      animEnd.topBar.alpha === 1 &&
-      animEnd.topBar.slideY === 0 &&
-      animEnd.sparklineDraw === 1 &&
-      animEnd.kpis.every((k) => k.alpha === 1 && k.slideY === 0 && k.countProgress === 1) &&
-      animEnd.dnaTiles.every((d) => d.alpha === 1 && d.slideY === 0 && d.countProgress === 1) &&
-      animEnd.footerBanner.alpha === 1 &&
-      animEnd.brandFooter.alpha === 1,
-    'Animation state at STORY_VIDEO_DURATION_MS must reach exact resting parity'
-  );
+  for (const [label, state] of [
+    ['settled', animSettled],
+    ['midLinger', animMidLinger],
+    ['end', animEnd]
+  ] as const) {
+    assert(
+      state.glowPulse === 1 &&
+        state.topBar.alpha === 1 &&
+        state.topBar.slideY === 0 &&
+        state.sparklineDraw === 1 &&
+        state.kpis.every((k) => k.alpha === 1 && k.slideY === 0 && k.countProgress === 1) &&
+        state.dnaTiles.every((d) => d.alpha === 1 && d.slideY === 0 && d.countProgress === 1) &&
+        state.footerBanner.alpha === 1 &&
+        state.brandFooter.alpha === 1,
+      `Animation state at ${label} must hold exact resting parity`
+    );
+  }
+  assert(animEnd.progress === 1, 'Animation state at STORY_VIDEO_DURATION_MS must have progress === 1');
   assert(animOver.progress === 1 && animNaN.progress === 1, 'Out-of-bounds / NaN elapsedMs must safely settle to 1');
 
   // 9C. Numeric display count-up interpolation (must preserve formatting & ignore grades/text)
@@ -1075,26 +1091,43 @@ verifyCanvasRender('darkSpotlightStory', darkSpotlightStory);
     'Node environment without browser APIs must report MP4 recording unsupported'
   );
 
-  // Mock browser globals to test WebM-only rejection vs MP4 detection
+  // Mock browser globals to test WebM-only rejection vs MP4 & WebCodecs detection
   const origWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
   const origMR = Object.getOwnPropertyDescriptor(globalThis, 'MediaRecorder');
   const origCanvas = Object.getOwnPropertyDescriptor(globalThis, 'HTMLCanvasElement');
+  const origVE = Object.getOwnPropertyDescriptor(globalThis, 'VideoEncoder');
+  const origVF = Object.getOwnPropertyDescriptor(globalThis, 'VideoFrame');
   try {
     Object.defineProperty(globalThis, 'window', { configurable: true, value: {} });
     Object.defineProperty(globalThis, 'HTMLCanvasElement', {
       configurable: true,
       value: { prototype: { captureStream: () => ({}) } }
     });
-    // WebM-only browser must return null (falls back to static PNG for Instagram)
+    delete (globalThis as { VideoEncoder?: unknown }).VideoEncoder;
+    delete (globalThis as { VideoFrame?: unknown }).VideoFrame;
+    // WebM-only browser without WebCodecs must return null (falls back to static PNG for Instagram)
     Object.defineProperty(globalThis, 'MediaRecorder', {
       configurable: true,
       value: { isTypeSupported: (mime: string) => mime.startsWith('video/webm') }
     });
     assert(
-      getSupportedStoryVideoMimeType() === null && !canRecordAnimatedStoryVideo(),
-      'WebM-only browser must fall back to static PNG'
+      !supportsWebCodecsVideoEncoding() &&
+        getSupportedStoryVideoMimeType() === null &&
+        !canRecordAnimatedStoryVideo(),
+      'WebM-only browser without WebCodecs must fall back to static PNG'
     );
-    // Safari/Chrome MP4 browser must return supported MP4 MIME
+    // WebCodecs browser must enable animated video export even without MediaRecorder MP4
+    const mockVE = function () {};
+    (mockVE as unknown as { isConfigSupported: () => void }).isConfigSupported = () => {};
+    Object.defineProperty(globalThis, 'VideoEncoder', { configurable: true, value: mockVE });
+    Object.defineProperty(globalThis, 'VideoFrame', { configurable: true, value: function () {} });
+    assert(
+      supportsWebCodecsVideoEncoding() && canRecordAnimatedStoryVideo(),
+      'WebCodecs browser must enable fast-start MP4 export'
+    );
+    delete (globalThis as { VideoEncoder?: unknown }).VideoEncoder;
+    delete (globalThis as { VideoFrame?: unknown }).VideoFrame;
+    // Safari/Chrome MP4 MediaRecorder browser must return supported MP4 MIME
     Object.defineProperty(globalThis, 'MediaRecorder', {
       configurable: true,
       value: { isTypeSupported: (mime: string) => mime === 'video/mp4' }
@@ -1110,6 +1143,10 @@ verifyCanvasRender('darkSpotlightStory', darkSpotlightStory);
     else delete (globalThis as { MediaRecorder?: unknown }).MediaRecorder;
     if (origCanvas) Object.defineProperty(globalThis, 'HTMLCanvasElement', origCanvas);
     else delete (globalThis as { HTMLCanvasElement?: unknown }).HTMLCanvasElement;
+    if (origVE) Object.defineProperty(globalThis, 'VideoEncoder', origVE);
+    else delete (globalThis as { VideoEncoder?: unknown }).VideoEncoder;
+    if (origVF) Object.defineProperty(globalThis, 'VideoFrame', origVF);
+    else delete (globalThis as { VideoFrame?: unknown }).VideoFrame;
   }
 
   console.log('✓ Story animation timeline, multi-frame Canvas 2D geometry & MP4 capability checks verified');

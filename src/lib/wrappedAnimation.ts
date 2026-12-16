@@ -1,4 +1,5 @@
-export const STORY_VIDEO_DURATION_MS = 5500;
+export const STORY_VIDEO_DURATION_MS = 20000;
+export const STORY_ANIMATION_SETTLE_MS = 4200;
 export const STORY_VIDEO_FPS = 30;
 export const SPARKLINE_DRAW_START_MS = 1780;
 export const SPARKLINE_DRAW_DURATION_MS = 1020;
@@ -85,14 +86,14 @@ function makeLayer(elapsedMs: number, startMs: number, durationMs: number, dista
 }
 
 /**
- * Deterministic choreography for the 5.5s animated 1080×1920 Wham Wrapped story video:
+ * Deterministic choreography for the 20s animated 1080×1920 Wham Wrapped story video:
  * 0.00–0.45s: Top brand bar fades in
  * 0.16–0.85s: Hero title, accent rule & subtitle slide in
  * 0.62–1.78s: 2×2 Hero KPIs stagger in & count up smoothly
  * 1.50–3.00s: Featured highlight enters, Elo sparkline traces left-to-right & pops Peak dot
  * 2.60–3.65s: 2×2 Climbing DNA tiles stagger in & count up
  * 3.45–4.10s: Bottom callout strip & brand signature settle in
- * 4.10–5.50s: Clean hold on final card (exact match to static PNG at elapsedMs >= duration)
+ * 4.20–20.0s: Extended lingering hold on final card (exact match to static PNG)
  */
 export function computeStoryAnimationState(elapsedMs: number): StoryAnimationState {
   const clampedMs = Number.isFinite(elapsedMs)
@@ -100,12 +101,12 @@ export function computeStoryAnimationState(elapsedMs: number): StoryAnimationSta
     : STORY_VIDEO_DURATION_MS;
   const progress = clampedMs / STORY_VIDEO_DURATION_MS;
 
-  // At or past duration, return exact resting state (guarantees pixel parity with static PNG)
-  if (clampedMs >= STORY_VIDEO_DURATION_MS) {
+  // At or past settle time (4.2s..20s), return exact resting state (guarantees pixel parity with static PNG)
+  if (clampedMs >= STORY_ANIMATION_SETTLE_MS) {
     const restLayer: LayerMotion = { alpha: 1, slideY: 0 };
     const restTile: TileMotion = { alpha: 1, slideY: 0, countProgress: 1 };
     return {
-      progress: 1,
+      progress,
       glowPulse: 1,
       topBar: restLayer,
       heroTitle: restLayer,
@@ -161,9 +162,13 @@ export function computeStoryAnimationState(elapsedMs: number): StoryAnimationSta
   const footerBanner = makeLayer(clampedMs, 3460, 420, 20);
   const brandFooter = makeLayer(clampedMs, 3720, 360, 12);
 
-  // Subtle breathing ambient glow that settles cleanly to 1.0 by end
-  const glowWave = Math.sin(progress * Math.PI);
-  const glowPulse = 0.92 + 0.14 * glowWave * (1 - windowProgress(clampedMs, 4200, 1300)) + 0.08 * windowProgress(clampedMs, 4200, 1300);
+  // Subtle breathing ambient glow during intro that settles cleanly to 1.0 by STORY_ANIMATION_SETTLE_MS
+  const introProgress = clamp01(clampedMs / STORY_ANIMATION_SETTLE_MS);
+  const glowWave = Math.sin(introProgress * Math.PI);
+  const glowPulse =
+    0.92 +
+    0.14 * glowWave * (1 - windowProgress(clampedMs, 3400, 800)) +
+    0.08 * windowProgress(clampedMs, 3400, 800);
 
   return {
     progress,
@@ -366,7 +371,7 @@ export function computeSparklinePeakPop(
   elapsedMs: number,
   peakFraction: number
 ): { popT: number; scale: number } {
-  if (!Number.isFinite(elapsedMs) || elapsedMs >= STORY_VIDEO_DURATION_MS) {
+  if (!Number.isFinite(elapsedMs) || elapsedMs >= STORY_ANIMATION_SETTLE_MS) {
     return { popT: 1, scale: 1 };
   }
   const arrivalMs =
