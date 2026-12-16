@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Share2, Sparkles } from 'lucide-react';
 import { Attempt, Boulder, Gym, GymArea, Profile } from '../../types';
 import { useAuthState } from '../../context/AuthContext';
+import { fireWrappedHeroConfetti } from '../../context/gym/confetti';
 import { computeWrappedData } from '../../lib/wrappedEngine';
 import { getContrastingInkColor, sanitizeAccentHex } from '../../lib/wrappedStoryCard';
 import { WrappedScopeBar } from './WrappedScopeBar';
@@ -10,6 +11,7 @@ import { WrappedHeadlinesSection } from './WrappedHeadlinesSection';
 import { WrappedDnaSection } from './WrappedDnaSection';
 import { WrappedWildAndSocialSection } from './WrappedWildAndSocialSection';
 import { WrappedStoryModal } from './WrappedStoryModal';
+import { WrappedReveal } from './wrappedMotion';
 
 export interface WrappedViewProps {
   boulders: Boulder[];
@@ -37,6 +39,7 @@ export const WrappedView: React.FC<WrappedViewProps> = ({
     currentUserId || climbers[0]?.id || ''
   );
   const [isStoryModalOpen, setIsStoryModalOpen] = useState(false);
+  const hasCelebratedRef = useRef(false);
 
   useEffect(() => {
     const isValid = Boolean(selectedClimberId && climbers.some((c) => c.id === selectedClimberId));
@@ -81,6 +84,18 @@ export const WrappedView: React.FC<WrappedViewProps> = ({
     }
   }, [wrappedData.hasActivity, isStoryModalOpen]);
 
+  useEffect(() => {
+    if (!wrappedData.hasActivity || hasCelebratedRef.current) return;
+    const timer = setTimeout(() => {
+      if (hasCelebratedRef.current) return;
+      hasCelebratedRef.current = true;
+      fireWrappedHeroConfetti(activeColor);
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [wrappedData.hasActivity, activeColor]);
+
+  const scopeKey = mode === 'crew' ? 'crew' : `ind:${targetClimberId}`;
+
   return (
     <div className="flex flex-col gap-5 sm:gap-6 pb-20 animate-in fade-in duration-300 min-w-0">
       <WrappedScopeBar
@@ -110,66 +125,69 @@ export const WrappedView: React.FC<WrappedViewProps> = ({
         </div>
       ) : (
         <>
-          <WrappedHeroSection
-            data={wrappedData}
-            climbers={climbers}
-            accentColor={activeColor}
-            onOpenStoryExport={() => setIsStoryModalOpen(true)}
-          />
+          <div key={scopeKey} className="flex flex-col gap-5 sm:gap-6 animate-fadeIn">
+            <WrappedHeroSection
+              data={wrappedData}
+              climbers={climbers}
+              accentColor={activeColor}
+              onOpenStoryExport={() => setIsStoryModalOpen(true)}
+            />
 
-          <WrappedHeadlinesSection
-            data={wrappedData}
-            accentColor={activeColor}
-            onSelectBoulder={onSelectBoulder}
-          />
+            <WrappedHeadlinesSection
+              data={wrappedData}
+              accentColor={activeColor}
+              onSelectBoulder={onSelectBoulder}
+            />
 
-          <WrappedDnaSection data={wrappedData} accentColor={activeColor} />
+            <WrappedDnaSection data={wrappedData} accentColor={activeColor} />
 
-          <WrappedWildAndSocialSection
-            data={wrappedData}
-            accentColor={activeColor}
-            onSelectBoulder={onSelectBoulder}
-          />
+            <WrappedWildAndSocialSection
+              data={wrappedData}
+              accentColor={activeColor}
+              onSelectBoulder={onSelectBoulder}
+            />
 
-          {/* Story Share Callout */}
-          <section
-            className="ds-card p-5 sm:p-6 border flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-            style={{
-              borderColor: `${activeColor}38`,
-              background: `linear-gradient(135deg, ${activeColor}14 0%, rgba(17, 20, 29, 0.98) 55%)`
-            }}
-          >
-            <h2 className="text-base sm:text-lg font-extrabold text-white min-w-0">
-              {mode === 'crew'
-                ? 'Share Crew Wrapped'
-                : wrappedData.climber?.display_name
-                ? `Share ${wrappedData.climber.display_name}'s Wrapped`
-                : 'Share Your Wrapped'}
-            </h2>
-
-            <button
-              type="button"
-              onClick={() => setIsStoryModalOpen(true)}
-              style={{ backgroundColor: activeColor, color: activeButtonInk }}
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-2xl font-extrabold text-sm transition-opacity hover:opacity-95 active-press shrink-0"
+            {/* Story Share Callout */}
+            <WrappedReveal
+              as="section"
+              className="ds-card p-5 sm:p-6 border flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+              style={{
+                borderColor: `${activeColor}38`,
+                background: `linear-gradient(135deg, ${activeColor}14 0%, rgba(17, 20, 29, 0.98) 55%)`
+              }}
             >
-              <Share2 className="w-4 h-4 shrink-0" />
-              <span>Share Story</span>
-            </button>
-          </section>
+              <h2 className="text-base sm:text-lg font-extrabold text-white min-w-0">
+                {mode === 'crew'
+                  ? 'Share Crew Wrapped'
+                  : wrappedData.climber?.display_name
+                  ? `Share ${wrappedData.climber.display_name}'s Wrapped`
+                  : 'Share Your Wrapped'}
+              </h2>
 
-          {/* Footer */}
-          <footer className="text-center py-4 flex flex-col items-center gap-1.5">
-            <div className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.16em] text-amber-400/90">
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Wham Wrapped</span>
-            </div>
-            {mode === 'individual' && (
-              <p className="text-xs text-slate-500">
-                Switch to Crew Wrapped above to see how the whole squad stacked up.
-              </p>
-            )}
-          </footer>
+              <button
+                type="button"
+                onClick={() => setIsStoryModalOpen(true)}
+                style={{ backgroundColor: activeColor, color: activeButtonInk }}
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-2xl font-extrabold text-sm transition-opacity hover:opacity-95 active-press shrink-0"
+              >
+                <Share2 className="w-4 h-4 shrink-0" />
+                <span>Share Story</span>
+              </button>
+            </WrappedReveal>
+
+            {/* Footer */}
+            <footer className="text-center py-4 flex flex-col items-center gap-1.5">
+              <div className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.16em] text-amber-400/90">
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Wham Wrapped</span>
+              </div>
+              {mode === 'individual' && (
+                <p className="text-xs text-slate-500">
+                  Switch to Crew Wrapped above to see how the whole squad stacked up.
+                </p>
+              )}
+            </footer>
+          </div>
 
           <WrappedStoryModal
             isOpen={isStoryModalOpen}

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import {
   Activity,
   Award,
@@ -12,9 +12,17 @@ import {
 import { Boulder } from '../../types';
 import { WrappedData } from '../../lib/wrappedEngine';
 import { EloArcPoint } from '../../lib/ratingEngine';
+import { getPolylineVertexFraction, samplePolyline } from '../../lib/wrappedAnimation';
 import { formatFullDate, formatPeakDate, formatShortDate } from '../stats/selectors';
 import { HoldBadge } from '../boulders/HoldBadge';
 import { ClimberAvatar } from '../ClimberAvatar';
+import {
+  AnimatedNumber,
+  GrowBar,
+  WrappedReveal,
+  usePrefersReducedMotion,
+  useRevealVisible
+} from './wrappedMotion';
 
 export interface WrappedHeadlinesSectionProps {
   data: WrappedData;
@@ -24,7 +32,9 @@ export interface WrappedHeadlinesSectionProps {
 
 const EloArcSparkline: React.FC<{ points: EloArcPoint[]; accentColor: string }> = React.memo(
   ({ points, accentColor }) => {
-    if (points.length === 0) return null;
+    const isVisible = useRevealVisible();
+    const reducedMotion = usePrefersReducedMotion();
+    const gradientId = useId();
 
     const width = 320;
     const height = 96;
@@ -32,8 +42,8 @@ const EloArcSparkline: React.FC<{ points: EloArcPoint[]; accentColor: string }> 
     const padY = 14;
 
     const values = points.map((p) => p.elo);
-    const minVal = Math.min(...values);
-    const maxVal = Math.max(...values);
+    const minVal = values.length > 0 ? Math.min(...values) : 0;
+    const maxVal = values.length > 0 ? Math.max(...values) : 0;
     const range = Math.max(maxVal - minVal, 40);
     const yMin = minVal - range * 0.15;
     const yMax = maxVal + range * 0.15;
@@ -56,7 +66,17 @@ const EloArcSparkline: React.FC<{ points: EloArcPoint[]; accentColor: string }> 
         ? `${linePath} L ${coords[coords.length - 1].x.toFixed(1)} ${(height - 4).toFixed(1)} L ${coords[0].x.toFixed(1)} ${(height - 4).toFixed(1)} Z`
         : '';
 
-    const peakCoord = coords.find((c) => c.point.isPeak) || coords[coords.length - 1];
+    if (points.length === 0) return null;
+
+    const pathLength = Math.max(1, Math.ceil(samplePolyline(coords, 1).totalLength) + 2);
+    const peakIndex = coords.findIndex((c) => c.point.isPeak);
+    const resolvedPeakIdx = peakIndex >= 0 ? peakIndex : coords.length - 1;
+    const peakCoord = coords[resolvedPeakIdx];
+    const peakFraction =
+      coords.length > 1 ? getPolylineVertexFraction(coords, resolvedPeakIdx) : 0;
+    const drawDurationMs = 950;
+    const peakDelayMs =
+      coords.length > 1 ? Math.round(180 + peakFraction * (drawDurationMs * 0.72)) : 180;
 
     return (
       <div className="w-full bg-carbon/60 border border-white/[0.06] rounded-2xl p-3">
@@ -67,7 +87,7 @@ const EloArcSparkline: React.FC<{ points: EloArcPoint[]; accentColor: string }> 
           aria-label="60-day Elo progression arc"
         >
           <defs>
-            <linearGradient id="wrapped-elo-fill" x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor={accentColor} stopOpacity="0.32" />
               <stop offset="100%" stopColor={accentColor} stopOpacity="0.0" />
             </linearGradient>
@@ -91,7 +111,20 @@ const EloArcSparkline: React.FC<{ points: EloArcPoint[]; accentColor: string }> 
             strokeDasharray="3 3"
           />
 
-          {areaPath && <path d={areaPath} fill="url(#wrapped-elo-fill)" />}
+          {areaPath && (
+            <path
+              d={areaPath}
+              fill={`url(#${gradientId})`}
+              style={
+                reducedMotion
+                  ? undefined
+                  : {
+                      opacity: isVisible ? 1 : 0,
+                      transition: 'opacity 600ms ease-out 260ms'
+                    }
+              }
+            />
+          )}
           {coords.length > 1 && (
             <path
               d={linePath}
@@ -100,6 +133,15 @@ const EloArcSparkline: React.FC<{ points: EloArcPoint[]; accentColor: string }> 
               strokeWidth="2.5"
               strokeLinecap="round"
               strokeLinejoin="round"
+              style={
+                reducedMotion
+                  ? undefined
+                  : {
+                      strokeDasharray: pathLength,
+                      strokeDashoffset: isVisible ? 0 : pathLength,
+                      transition: `stroke-dashoffset ${drawDurationMs}ms cubic-bezier(0.22, 1, 0.36, 1) 120ms`
+                    }
+              }
             />
           )}
 
@@ -111,20 +153,39 @@ const EloArcSparkline: React.FC<{ points: EloArcPoint[]; accentColor: string }> 
             fill="#080A0F"
             stroke="#94A3B8"
             strokeWidth="2"
+            style={
+              reducedMotion
+                ? undefined
+                : {
+                    opacity: isVisible ? 1 : 0,
+                    transition: 'opacity 260ms ease-out 80ms'
+                  }
+            }
           />
 
-          {/* Peak point highlight */}
+          {/* Peak point highlight (pops at the top when the line reaches it) */}
           {peakCoord && (
-            <g>
-              <circle cx={peakCoord.x} cy={peakCoord.y} r="8" fill={accentColor} opacity="0.2" />
-              <circle
-                cx={peakCoord.x}
-                cy={peakCoord.y}
-                r="4.5"
-                fill={accentColor}
-                stroke="#080A0F"
-                strokeWidth="2"
-              />
+            <g transform={`translate(${peakCoord.x}, ${peakCoord.y})`}>
+              <g
+                className={!reducedMotion && isVisible ? 'wrapped-peak-pop' : undefined}
+                style={
+                  reducedMotion
+                    ? undefined
+                    : isVisible
+                    ? { animationDelay: `${peakDelayMs}ms` }
+                    : { opacity: 0, transform: 'scale(0)' }
+                }
+              >
+                <circle cx={0} cy={0} r="8" fill={accentColor} opacity="0.22" />
+                <circle
+                  cx={0}
+                  cy={0}
+                  r="4.5"
+                  fill={accentColor}
+                  stroke="#080A0F"
+                  strokeWidth="2"
+                />
+              </g>
             </g>
           )}
         </svg>
@@ -159,7 +220,7 @@ export const WrappedHeadlinesSection: React.FC<WrappedHeadlinesSectionProps> = R
     return (
       <div className="flex flex-col gap-5 sm:gap-6">
         {/* 02. PEAK FORM & ELO ARC */}
-        <article className="ds-card p-5 sm:p-6 flex flex-col gap-4">
+        <WrappedReveal as="article" className="ds-card p-5 sm:p-6 flex flex-col gap-4">
           <div className="flex items-center justify-between gap-2">
             <div>
               <p className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-amber-400/90">
@@ -191,7 +252,7 @@ export const WrappedHeadlinesSection: React.FC<WrappedHeadlinesSectionProps> = R
                     </div>
                     <div className="flex items-baseline gap-2.5 mt-0.5">
                       <span className="font-mono text-3xl sm:text-4xl font-black text-white tabular-nums">
-                        {arc.peakElo.toLocaleString()}
+                        <AnimatedNumber value={arc.peakElo} durationMs={860} />
                       </span>
                       {arc.peakGradeEquivalent && (
                         <span
@@ -234,19 +295,19 @@ export const WrappedHeadlinesSection: React.FC<WrappedHeadlinesSectionProps> = R
                   <div className="bg-surface-elevated border border-white/[0.06] rounded-xl p-3">
                     <div className="text-[10px] font-semibold text-slate-400 uppercase">Start Elo</div>
                     <div className="font-mono text-base sm:text-lg font-bold text-slate-200 tabular-nums mt-0.5">
-                      {arc.startElo?.toLocaleString() ?? '—'}
+                      {arc.startElo !== null ? <AnimatedNumber value={arc.startElo} delayMs={80} /> : '—'}
                     </div>
                   </div>
                   <div className="bg-surface-elevated border border-white/[0.06] rounded-xl p-3">
                     <div className="text-[10px] font-semibold text-slate-400 uppercase">Gain to Peak</div>
                     <div className="font-mono text-base sm:text-lg font-black text-emerald-400 tabular-nums mt-0.5">
-                      +{arc.eloGainFromStartToPeak.toLocaleString()}
+                      <AnimatedNumber value={arc.eloGainFromStartToPeak} prefix="+" delayMs={140} />
                     </div>
                   </div>
                   <div className="bg-surface-elevated border border-white/[0.06] rounded-xl p-3">
                     <div className="text-[10px] font-semibold text-slate-400 uppercase">Current</div>
                     <div className="font-mono text-base sm:text-lg font-bold text-white tabular-nums mt-0.5">
-                      {arc.currentElo.toLocaleString()}
+                      <AnimatedNumber value={arc.currentElo} delayMs={200} />
                     </div>
                   </div>
                 </div>
@@ -275,7 +336,9 @@ export const WrappedHeadlinesSection: React.FC<WrappedHeadlinesSectionProps> = R
                         </div>
                       </div>
                       <div className="ml-auto font-mono text-xl font-black text-amber-300 tabular-nums">
-                        {peakForm.crewLeader.arc.peakElo?.toLocaleString()}
+                        {peakForm.crewLeader.arc.peakElo !== null ? (
+                          <AnimatedNumber value={peakForm.crewLeader.arc.peakElo} durationMs={820} />
+                        ) : null}
                       </div>
                     </div>
                   </div>
@@ -297,7 +360,11 @@ export const WrappedHeadlinesSection: React.FC<WrappedHeadlinesSectionProps> = R
                         </div>
                       </div>
                       <div className="ml-auto font-mono text-xl font-black text-emerald-400 tabular-nums">
-                        +{peakForm.biggestClimber.arc.eloGainFromStartToPeak}
+                        <AnimatedNumber
+                          value={peakForm.biggestClimber.arc.eloGainFromStartToPeak}
+                          prefix="+"
+                          delayMs={100}
+                        />
                       </div>
                     </div>
                   </div>
@@ -337,10 +404,10 @@ export const WrappedHeadlinesSection: React.FC<WrappedHeadlinesSectionProps> = R
           ) : (
             <p className="text-sm text-slate-400">No graded crew sends yet to compute Elo arcs.</p>
           )}
-        </article>
+        </WrappedReveal>
 
         {/* 03. HARDEST SEND & BREAKTHROUGH GRADE */}
-        <article className="ds-card p-5 sm:p-6 flex flex-col gap-4">
+        <WrappedReveal as="article" className="ds-card p-5 sm:p-6 flex flex-col gap-4">
           <div className="flex items-center justify-between gap-2">
             <div>
               <p className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-amber-400/90">
@@ -508,10 +575,10 @@ export const WrappedHeadlinesSection: React.FC<WrappedHeadlinesSectionProps> = R
               Opened at <span className="font-mono font-bold text-slate-200">{gradeProgression.baselineMaxGrade}</span> — next grade up is waiting to be unlocked.
             </div>
           ) : null}
-        </article>
+        </WrappedReveal>
 
         {/* 04. BIGGEST SINGLE SESSION */}
-        <article className="ds-card p-5 sm:p-6 flex flex-col gap-4">
+        <WrappedReveal as="article" className="ds-card p-5 sm:p-6 flex flex-col gap-4">
           <div className="flex items-center justify-between gap-2">
             <div>
               <p className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-amber-400/90">
@@ -559,19 +626,19 @@ export const WrappedHeadlinesSection: React.FC<WrappedHeadlinesSectionProps> = R
               <div className="grid grid-cols-3 gap-2.5">
                 <div className="bg-surface-elevated border border-white/[0.06] rounded-2xl p-3 text-center">
                   <div className="font-mono text-xl sm:text-2xl font-black text-emerald-400 tabular-nums">
-                    {biggestSession.sendsCount}
+                    <AnimatedNumber value={biggestSession.sendsCount} />
                   </div>
                   <div className="text-[11px] font-semibold text-slate-400 mt-0.5">Sends</div>
                 </div>
                 <div className="bg-surface-elevated border border-white/[0.06] rounded-2xl p-3 text-center">
                   <div className="font-mono text-xl sm:text-2xl font-black text-amber-400 tabular-nums">
-                    {biggestSession.flashesCount}
+                    <AnimatedNumber value={biggestSession.flashesCount} delayMs={70} />
                   </div>
                   <div className="text-[11px] font-semibold text-slate-400 mt-0.5">Flashes</div>
                 </div>
                 <div className="bg-surface-elevated border border-white/[0.06] rounded-2xl p-3 text-center">
                   <div className="font-mono text-xl sm:text-2xl font-black text-white tabular-nums">
-                    {biggestSession.compPoints.toLocaleString()}
+                    <AnimatedNumber value={biggestSession.compPoints} delayMs={140} />
                   </div>
                   <div className="text-[11px] font-semibold text-slate-400 mt-0.5">Comp Pts</div>
                 </div>
@@ -597,10 +664,10 @@ export const WrappedHeadlinesSection: React.FC<WrappedHeadlinesSectionProps> = R
           ) : (
             <p className="text-sm text-slate-400">No dated sessions logged yet.</p>
           )}
-        </article>
+        </WrappedReveal>
 
         {/* 05. MONTHLY COMP & PODIUMS */}
-        <article className="ds-card p-5 sm:p-6 flex flex-col gap-4">
+        <WrappedReveal as="article" className="ds-card p-5 sm:p-6 flex flex-col gap-4">
           <div className="flex items-center justify-between gap-2">
             <div>
               <p className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-amber-400/90">
@@ -622,7 +689,7 @@ export const WrappedHeadlinesSection: React.FC<WrappedHeadlinesSectionProps> = R
                 <span className="truncate">{isCrew ? 'Months' : 'Crowns'}</span>
               </div>
               <div className="font-mono text-lg sm:text-2xl font-black text-amber-300 tabular-nums mt-1">
-                {isCrew ? monthlyComp.monthsActive : monthlyComp.crowns}
+                <AnimatedNumber value={isCrew ? monthlyComp.monthsActive : monthlyComp.crowns} />
               </div>
             </div>
 
@@ -632,16 +699,21 @@ export const WrappedHeadlinesSection: React.FC<WrappedHeadlinesSectionProps> = R
                 <span className="truncate">{isCrew ? 'Champs' : 'Podiums'}</span>
               </div>
               <div className="font-mono text-lg sm:text-2xl font-black text-emerald-400 tabular-nums mt-1">
-                {isCrew
-                  ? monthlyComp.crownTally.filter((t) => t.crowns > 0).length
-                  : monthlyComp.podiums}
+                <AnimatedNumber
+                  value={
+                    isCrew
+                      ? monthlyComp.crownTally.filter((t) => t.crowns > 0).length
+                      : monthlyComp.podiums
+                  }
+                  delayMs={70}
+                />
               </div>
             </div>
 
             <div className="bg-surface-elevated border border-white/[0.06] rounded-2xl p-2.5 sm:p-3 min-w-0">
               <div className="text-[10px] font-semibold text-slate-400 uppercase truncate">Total Pts</div>
               <div className="font-mono text-lg sm:text-2xl font-black text-white tabular-nums mt-1 truncate">
-                {monthlyComp.totalCompPoints.toLocaleString()}
+                <AnimatedNumber value={monthlyComp.totalCompPoints} delayMs={140} />
               </div>
             </div>
           </div>
@@ -696,7 +768,7 @@ export const WrappedHeadlinesSection: React.FC<WrappedHeadlinesSectionProps> = R
           {/* Monthly Points Timeline Bars */}
           {monthlyComp.monthlyHistory.length > 0 && (
             <div className="flex flex-col gap-2.5">
-              {monthlyComp.monthlyHistory.map((m) => {
+              {monthlyComp.monthlyHistory.map((m, idx) => {
                 const widthPct = Math.max(6, Math.round((m.points / maxMonthPoints) * 100));
                 const isBest = monthlyComp.bestMonth?.monthKey === m.monthKey;
                 return (
@@ -719,8 +791,10 @@ export const WrappedHeadlinesSection: React.FC<WrappedHeadlinesSectionProps> = R
                       </span>
                     </div>
                     <div className="h-2.5 bg-carbon/80 rounded-full overflow-hidden border border-white/[0.05]">
-                      <div
-                        className="h-full rounded-full transition-all duration-300"
+                      <GrowBar
+                        direction="x"
+                        delayMs={80 + idx * 55}
+                        className="h-full rounded-full"
                         style={{
                           width: `${widthPct}%`,
                           backgroundColor: isBest ? '#F59E0B' : accentColor
@@ -757,7 +831,7 @@ export const WrappedHeadlinesSection: React.FC<WrappedHeadlinesSectionProps> = R
               </div>
             </div>
           )}
-        </article>
+        </WrappedReveal>
       </div>
     );
   }

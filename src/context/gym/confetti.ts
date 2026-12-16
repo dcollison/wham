@@ -75,3 +75,15 @@ export function fireFeatureShippedConfetti(): void {
     origin: { y: 0.6 }
   });
 }
+
+export function fireWrappedHeroConfetti(accentColor: string): void {
+  fireConfetti({
+    particleCount: 38,
+    spread: 60,
+    startVelocity: 26,
+    scalar: 0.84,
+    ticks: 135,
+    origin: { y: 0.28 },
+    colors: [accentColor, '#FBBF24', '#34D399', '#F8FAFC']
+  });
+}

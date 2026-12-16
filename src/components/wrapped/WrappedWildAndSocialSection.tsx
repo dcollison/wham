@@ -11,6 +11,7 @@ import { Boulder } from '../../types';
 import { WrappedData } from '../../lib/wrappedEngine';
 import { HoldBadge } from '../boulders/HoldBadge';
 import { ClimberAvatar } from '../ClimberAvatar';
+import { AnimatedNumber, GrowBar, WrappedReveal } from './wrappedMotion';
 
 export interface WrappedWildAndSocialSectionProps {
   data: WrappedData;
@@ -24,23 +25,19 @@ export const WrappedWildAndSocialSection: React.FC<WrappedWildAndSocialSectionPr
     const isCrew = mode === 'crew';
     const { nemesis, crewCombinedNemesis, heartbreaker } = nemesisAndHeartbreaker;
 
-    const metersDisplay = Number.isInteger(verticalHeight.totalMeters)
-      ? verticalHeight.totalMeters.toLocaleString()
-      : verticalHeight.totalMeters.toLocaleString(undefined, { maximumFractionDigits: 1 });
-
     return (
       <div className="flex flex-col gap-5 sm:gap-6">
         {/* Section Divider Heading */}
-        <div className="flex items-center gap-3 pt-2">
+        <WrappedReveal className="flex items-center gap-3 pt-2">
           <div className="h-px flex-1 bg-white/[0.08]" />
           <span className="font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-slate-400">
             Wild Stats & Crew Dynamics
           </span>
           <div className="h-px flex-1 bg-white/[0.08]" />
-        </div>
+        </WrappedReveal>
 
         {/* 10. THE ULTIMATE NEMESIS & HEARTBREAKER (3.10) */}
-        <article className="ds-card p-5 sm:p-6 flex flex-col gap-4">
+        <WrappedReveal as="article" className="ds-card p-5 sm:p-6 flex flex-col gap-4">
           <div className="flex items-center justify-between gap-2">
             <div>
               <p className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-amber-400/90">
@@ -204,10 +201,10 @@ export const WrappedWildAndSocialSection: React.FC<WrappedWildAndSocialSectionPr
               </button>
             )}
           </div>
-        </article>
+        </WrappedReveal>
 
         {/* 11. VERTICAL HEIGHT CLIMBED (3.11) */}
-        <article className="ds-card p-5 sm:p-6 flex flex-col gap-4">
+        <WrappedReveal as="article" className="ds-card p-5 sm:p-6 flex flex-col gap-4">
           <div className="flex items-center justify-between gap-2">
             <div>
               <p className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-amber-400/90">
@@ -231,7 +228,13 @@ export const WrappedWildAndSocialSection: React.FC<WrappedWildAndSocialSectionPr
           >
             <div className="flex items-baseline gap-2 flex-wrap">
               <span className="font-mono text-4xl sm:text-5xl font-black text-white tabular-nums tracking-tight">
-                ~{metersDisplay}m
+                <AnimatedNumber
+                  value={verticalHeight.totalMeters}
+                  prefix="~"
+                  suffix="m"
+                  smartDecimal
+                  durationMs={860}
+                />
               </span>
               <span className="font-mono text-xs font-bold text-sky-300">
                 ({verticalHeight.totalSends.toLocaleString()} sends × {verticalHeight.metersPerBoulder}m)
@@ -244,7 +247,7 @@ export const WrappedWildAndSocialSection: React.FC<WrappedWildAndSocialSectionPr
 
           {/* Landmark Comparison Bars */}
           <div className="flex flex-col gap-2.5">
-            {verticalHeight.landmarks.map((lm) => {
+            {verticalHeight.landmarks.map((lm, idx) => {
               const barPct = Math.min(100, Math.max(lm.pct > 0 ? 4 : 0, Math.round(lm.pct)));
               const cleared = lm.multiple >= 1;
               return (
@@ -265,8 +268,11 @@ export const WrappedWildAndSocialSection: React.FC<WrappedWildAndSocialSectionPr
                     </span>
                   </div>
                   <div className="h-2.5 bg-carbon/80 rounded-full overflow-hidden border border-white/[0.05]">
-                    <div
-                      className="h-full rounded-full transition-all"
+                    <GrowBar
+                      direction="x"
+                      delayMs={90 + idx * 70}
+                      durationMs={680}
+                      className="h-full rounded-full"
                       style={{
                         width: `${barPct}%`,
                         backgroundColor: cleared ? '#F59E0B' : '#38BDF8'
@@ -277,10 +283,10 @@ export const WrappedWildAndSocialSection: React.FC<WrappedWildAndSocialSectionPr
               );
             })}
           </div>
-        </article>
+        </WrappedReveal>
 
         {/* 12. YOUR CLIMBING TWIN / CREW DYNAMICS (4.17) */}
-        <article className="ds-card p-5 sm:p-6 flex flex-col gap-4">
+        <WrappedReveal as="article" className="ds-card p-5 sm:p-6 flex flex-col gap-4">
           <div className="flex items-center justify-between gap-2">
             <div>
               <p className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-amber-400/90">
@@ -402,7 +408,7 @@ export const WrappedWildAndSocialSection: React.FC<WrappedWildAndSocialSectionPr
                     Full-Crew Sessions
                   </div>
                   <div className="font-mono text-2xl font-black text-white tabular-nums mt-1">
-                    {climbingTwin.fullCrewSessionDays}
+                    <AnimatedNumber value={climbingTwin.fullCrewSessionDays} />
                   </div>
                   <div className="text-[11px] text-slate-400 mt-0.5">
                     Days with {climbingTwin.crewThresholdForFullSession}+ crew members climbing together
@@ -439,7 +445,7 @@ export const WrappedWildAndSocialSection: React.FC<WrappedWildAndSocialSectionPr
               </div>
             </div>
           )}
-        </article>
+        </WrappedReveal>
       </div>
     );
   }

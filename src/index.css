@@ -163,6 +163,25 @@
   animation: wrappedGlowPulse 2.8s ease-in-out infinite;
 }
 
+@keyframes wrappedPeakPop {
+  0% {
+    opacity: 0;
+    transform: scale(0);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.24);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.wrapped-peak-pop {
+  animation: wrappedPeakPop 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
@@ -180,7 +199,8 @@
   .animate-in.fade-in,
   .animate-in.slide-in-from-bottom-6,
   .animate-in.zoom-in-95,
-  .wrapped-nav-glow {
+  .wrapped-nav-glow,
+  .wrapped-peak-pop {
     animation: none;
   }
   .active-press:active {

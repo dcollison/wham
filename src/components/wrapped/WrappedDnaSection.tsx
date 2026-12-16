@@ -11,6 +11,7 @@ import {
 import { getHoldCardStyle } from '../../types';
 import { WrappedData } from '../../lib/wrappedEngine';
 import { HoldSwatch } from '../boulders/HoldSwatch';
+import { AnimatedNumber, GrowBar, WrappedReveal } from './wrappedMotion';
 
 export interface WrappedDnaSectionProps {
   data: WrappedData;
@@ -35,16 +36,16 @@ export const WrappedDnaSection: React.FC<WrappedDnaSectionProps> = React.memo(
     return (
       <div className="flex flex-col gap-5 sm:gap-6">
         {/* Section Divider Heading */}
-        <div className="flex items-center gap-3 pt-2">
+        <WrappedReveal className="flex items-center gap-3 pt-2">
           <div className="h-px flex-1 bg-white/[0.08]" />
           <span className="font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-slate-400">
             {isCrew ? 'Crew Climbing DNA & Habits' : 'Your Climbing DNA & Habits'}
           </span>
           <div className="h-px flex-1 bg-white/[0.08]" />
-        </div>
+        </WrappedReveal>
 
         {/* 06. SIGNATURE HOLD COLOUR & KRYPTONITE */}
-        <article className="ds-card p-5 sm:p-6 flex flex-col gap-4">
+        <WrappedReveal as="article" className="ds-card p-5 sm:p-6 flex flex-col gap-4">
           <div className="flex items-center justify-between gap-2">
             <div>
               <p className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-amber-400/90">
@@ -76,7 +77,7 @@ export const WrappedDnaSection: React.FC<WrappedDnaSectionProps> = React.memo(
                     </span>
                   </div>
                   <span className="font-mono text-2xl font-black text-white tabular-nums">
-                    {holdColorDna.signature.sendSharePct}%
+                    <AnimatedNumber value={holdColorDna.signature.sendSharePct} suffix="%" />
                   </span>
                 </div>
                 {holdColorDna.tagline && (
@@ -113,14 +114,16 @@ export const WrappedDnaSection: React.FC<WrappedDnaSectionProps> = React.memo(
               {/* Top Hold Breakdown */}
               {holdColorDna.breakdown.length > 1 && (
                 <div className="flex flex-col gap-2 pt-1">
-                  {holdColorDna.breakdown.slice(0, 5).map((item) => (
+                  {holdColorDna.breakdown.slice(0, 5).map((item, idx) => (
                     <div key={item.color} className="flex items-center gap-2.5 text-xs">
                       <div className="w-20 flex items-center gap-1.5 shrink-0">
                         <HoldSwatch color={item.color} size="xs" />
                         <span className="font-semibold text-slate-200 truncate">{item.color}</span>
                       </div>
                       <div className="flex-1 h-2.5 bg-carbon/80 rounded-full overflow-hidden">
-                        <div
+                        <GrowBar
+                          direction="x"
+                          delayMs={70 + idx * 50}
                           className="h-full rounded-full"
                           style={{
                             width: `${Math.max(4, item.sendSharePct)}%`,
@@ -141,10 +144,10 @@ export const WrappedDnaSection: React.FC<WrappedDnaSectionProps> = React.memo(
               Send a few boulders to reveal your signature hold colour.
             </p>
           )}
-        </article>
+        </WrappedReveal>
 
         {/* 07. HOME TURF (GYM & SECTOR) */}
-        <article className="ds-card p-5 sm:p-6 flex flex-col gap-4">
+        <WrappedReveal as="article" className="ds-card p-5 sm:p-6 flex flex-col gap-4">
           <div className="flex items-center justify-between gap-2">
             <div>
               <p className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-amber-400/90">
@@ -201,20 +204,22 @@ export const WrappedDnaSection: React.FC<WrappedDnaSectionProps> = React.memo(
           {/* Gym split pill bar */}
           {homeTurf.gymSplit.length > 1 && (
             <div className="flex flex-col gap-1.5">
-              <div className="flex h-2.5 rounded-full overflow-hidden bg-carbon/80 gap-0.5">
-                {homeTurf.gymSplit.map((g, idx) => {
-                  const splitPalette = [accentColor, '#38BDF8', '#34D399', '#A78BFA'];
-                  return (
-                    <div
-                      key={g.gymId}
-                      className="h-full"
-                      style={{
-                        width: `${Math.max(5, g.visitSharePct)}%`,
-                        backgroundColor: splitPalette[idx % splitPalette.length]
-                      }}
-                    />
-                  );
-                })}
+              <div className="h-2.5 rounded-full overflow-hidden bg-carbon/80">
+                <GrowBar direction="x" delayMs={80} className="flex h-full w-full gap-0.5">
+                  {homeTurf.gymSplit.map((g, idx) => {
+                    const splitPalette = [accentColor, '#38BDF8', '#34D399', '#A78BFA'];
+                    return (
+                      <div
+                        key={g.gymId}
+                        className="h-full"
+                        style={{
+                          width: `${Math.max(5, g.visitSharePct)}%`,
+                          backgroundColor: splitPalette[idx % splitPalette.length]
+                        }}
+                      />
+                    );
+                  })}
+                </GrowBar>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] font-mono text-slate-400">
                 {homeTurf.gymSplit.map((g) => (
@@ -232,7 +237,7 @@ export const WrappedDnaSection: React.FC<WrappedDnaSectionProps> = React.memo(
               <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 Most-Climbed Walls
               </div>
-              {homeTurf.topAreas.map((area) => {
+              {homeTurf.topAreas.map((area, idx) => {
                 const widthPct = Math.max(8, Math.round((area.tries / maxAreaTries) * 100));
                 return (
                   <div key={area.areaId} className="flex items-center gap-2.5 text-xs">
@@ -241,7 +246,9 @@ export const WrappedDnaSection: React.FC<WrappedDnaSectionProps> = React.memo(
                       <span className="text-slate-500 font-normal">({area.gymName})</span>
                     </div>
                     <div className="flex-1 h-2 bg-carbon/80 rounded-full overflow-hidden">
-                      <div
+                      <GrowBar
+                        direction="x"
+                        delayMs={100 + idx * 50}
                         className="h-full rounded-full"
                         style={{ width: `${widthPct}%`, backgroundColor: accentColor }}
                       />
@@ -254,10 +261,10 @@ export const WrappedDnaSection: React.FC<WrappedDnaSectionProps> = React.memo(
               })}
             </div>
           )}
-        </article>
+        </WrappedReveal>
 
         {/* 08. SESSION RHYTHM */}
-        <article className="ds-card p-5 sm:p-6 flex flex-col gap-4">
+        <WrappedReveal as="article" className="ds-card p-5 sm:p-6 flex flex-col gap-4">
           <div className="flex items-center justify-between gap-2">
             <div>
               <p className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-amber-400/90">
@@ -275,7 +282,7 @@ export const WrappedDnaSection: React.FC<WrappedDnaSectionProps> = React.memo(
           {/* 7-Day Vertical Bar Chart */}
           <div className="bg-carbon/60 border border-white/[0.06] rounded-2xl p-4">
             <div className="grid grid-cols-7 gap-2 items-end h-28">
-              {sessionRhythm.weekdayBreakdown.map((day) => {
+              {sessionRhythm.weekdayBreakdown.map((day, idx) => {
                 const isFav = sessionRhythm.favouriteDay?.dayIndex === day.dayIndex;
                 const heightPct =
                   day.sessions > 0 ? Math.max(16, Math.round((day.sessions / maxWeekdaySessions) * 100)) : 6;
@@ -285,8 +292,11 @@ export const WrappedDnaSection: React.FC<WrappedDnaSectionProps> = React.memo(
                       {day.sessions > 0 ? day.sessions : ''}
                     </span>
                     <div className="w-full flex items-end justify-center flex-1">
-                      <div
-                        className="w-full max-w-[28px] rounded-t-lg transition-all"
+                      <GrowBar
+                        direction="y"
+                        delayMs={60 + idx * 45}
+                        durationMs={600}
+                        className="w-full max-w-[28px] rounded-t-lg"
                         style={{
                           height: `${heightPct}%`,
                           backgroundColor: isFav
@@ -326,7 +336,7 @@ export const WrappedDnaSection: React.FC<WrappedDnaSectionProps> = React.memo(
                   </div>
                 </div>
                 <div className="font-mono text-xl font-black text-amber-300 tabular-nums">
-                  {sessionRhythm.timeOfDayVibe.sharePct}%
+                  <AnimatedNumber value={sessionRhythm.timeOfDayVibe.sharePct} suffix="%" delayMs={120} />
                 </div>
               </div>
 
@@ -352,10 +362,10 @@ export const WrappedDnaSection: React.FC<WrappedDnaSectionProps> = React.memo(
               </div>
             </div>
           )}
-        </article>
+        </WrappedReveal>
 
         {/* 09. FLASH VS. GRINDER SPLIT */}
-        <article className="ds-card p-5 sm:p-6 flex flex-col gap-4">
+        <WrappedReveal as="article" className="ds-card p-5 sm:p-6 flex flex-col gap-4">
           <div className="flex items-center justify-between gap-2">
             <div>
               <p className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-amber-400/90">
@@ -383,7 +393,7 @@ export const WrappedDnaSection: React.FC<WrappedDnaSectionProps> = React.memo(
             <div className="bg-carbon/75 border border-white/[0.08] rounded-xl px-3.5 py-2 text-center">
               <div className="text-[10px] font-mono uppercase text-slate-400">Avg / Send</div>
               <div className="font-mono text-xl font-black text-white tabular-nums">
-                {flashVsGrinder.avgAttemptsPerSend.toFixed(1)}
+                <AnimatedNumber value={flashVsGrinder.avgAttemptsPerSend} decimals={1} />
                 <span className="text-xs text-slate-400 ml-0.5">t</span>
               </div>
             </div>
@@ -392,28 +402,30 @@ export const WrappedDnaSection: React.FC<WrappedDnaSectionProps> = React.memo(
           {/* Stacked Proportion Bar */}
           {flashVsGrinder.totalSends > 0 && (
             <div className="flex flex-col gap-2.5">
-              <div className="flex h-4 rounded-full overflow-hidden bg-carbon/80 gap-0.5">
-                {flashVsGrinder.flashPct > 0 && (
-                  <div
-                    className="h-full bg-amber-400"
-                    style={{ width: `${flashVsGrinder.flashPct}%` }}
-                    title={`Flashes: ${flashVsGrinder.flashPct}%`}
-                  />
-                )}
-                {flashVsGrinder.quickSendPct > 0 && (
-                  <div
-                    className="h-full bg-emerald-400"
-                    style={{ width: `${flashVsGrinder.quickSendPct}%` }}
-                    title={`Quick Sends (2–3t): ${flashVsGrinder.quickSendPct}%`}
-                  />
-                )}
-                {flashVsGrinder.grinderPct > 0 && (
-                  <div
-                    className="h-full bg-sky-400"
-                    style={{ width: `${flashVsGrinder.grinderPct}%` }}
-                    title={`Grinders (4+t): ${flashVsGrinder.grinderPct}%`}
-                  />
-                )}
+              <div className="h-4 rounded-full overflow-hidden bg-carbon/80">
+                <GrowBar direction="x" delayMs={80} durationMs={720} className="flex h-full w-full gap-0.5">
+                  {flashVsGrinder.flashPct > 0 && (
+                    <div
+                      className="h-full bg-amber-400"
+                      style={{ width: `${flashVsGrinder.flashPct}%` }}
+                      title={`Flashes: ${flashVsGrinder.flashPct}%`}
+                    />
+                  )}
+                  {flashVsGrinder.quickSendPct > 0 && (
+                    <div
+                      className="h-full bg-emerald-400"
+                      style={{ width: `${flashVsGrinder.quickSendPct}%` }}
+                      title={`Quick Sends (2–3t): ${flashVsGrinder.quickSendPct}%`}
+                    />
+                  )}
+                  {flashVsGrinder.grinderPct > 0 && (
+                    <div
+                      className="h-full bg-sky-400"
+                      style={{ width: `${flashVsGrinder.grinderPct}%` }}
+                      title={`Grinders (4+t): ${flashVsGrinder.grinderPct}%`}
+                    />
+                  )}
+                </GrowBar>
               </div>
 
               <div className="grid grid-cols-3 gap-2">
@@ -423,7 +435,7 @@ export const WrappedDnaSection: React.FC<WrappedDnaSectionProps> = React.memo(
                     Flash (1t)
                   </div>
                   <div className="font-mono text-lg font-black text-white tabular-nums mt-0.5">
-                    {flashVsGrinder.flashPct}%
+                    <AnimatedNumber value={flashVsGrinder.flashPct} suffix="%" delayMs={60} />
                   </div>
                   <div className="text-[10px] text-slate-400 font-mono">
                     {flashVsGrinder.flashes} {flashVsGrinder.flashes === 1 ? 'send' : 'sends'}
@@ -433,7 +445,7 @@ export const WrappedDnaSection: React.FC<WrappedDnaSectionProps> = React.memo(
                 <div className="bg-carbon/60 border border-white/[0.06] rounded-xl p-2.5">
                   <div className="text-[11px] font-semibold text-emerald-300">Quick (2–3t)</div>
                   <div className="font-mono text-lg font-black text-white tabular-nums mt-0.5">
-                    {flashVsGrinder.quickSendPct}%
+                    <AnimatedNumber value={flashVsGrinder.quickSendPct} suffix="%" delayMs={120} />
                   </div>
                   <div className="text-[10px] text-slate-400 font-mono">
                     {flashVsGrinder.quickSends} {flashVsGrinder.quickSends === 1 ? 'send' : 'sends'}
@@ -443,7 +455,7 @@ export const WrappedDnaSection: React.FC<WrappedDnaSectionProps> = React.memo(
                 <div className="bg-carbon/60 border border-white/[0.06] rounded-xl p-2.5">
                   <div className="text-[11px] font-semibold text-sky-300">Grind (4+t)</div>
                   <div className="font-mono text-lg font-black text-white tabular-nums mt-0.5">
-                    {flashVsGrinder.grinderPct}%
+                    <AnimatedNumber value={flashVsGrinder.grinderPct} suffix="%" delayMs={180} />
                   </div>
                   <div className="text-[10px] text-slate-400 font-mono">
                     {flashVsGrinder.grinderSends} {flashVsGrinder.grinderSends === 1 ? 'send' : 'sends'}
@@ -452,7 +464,7 @@ export const WrappedDnaSection: React.FC<WrappedDnaSectionProps> = React.memo(
               </div>
             </div>
           )}
-        </article>
+        </WrappedReveal>
       </div>
     );
   }

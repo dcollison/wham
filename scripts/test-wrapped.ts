@@ -15,12 +15,33 @@ import {
   STORY_SAFE_TOP_Y,
   buildStoryCardModel,
   buildStoryFilename,
+  buildStoryVideoFilename,
   getContrastingInkColor,
   hexToRgba,
+  renderWrappedStoryFrame,
   renderWrappedStoryToCanvas,
   sanitizeAccentHex,
   shareStoryFile
 } from '../src/lib/wrappedStoryCard';
+import {
+  STORY_VIDEO_DURATION_MS,
+  clamp01,
+  computeSparklinePeakPop,
+  computeStoryAnimationState,
+  easeInOutCubic,
+  easeOutBack,
+  easeOutCubic,
+  easeOutQuart,
+  getPolylineVertexFraction,
+  interpolateNumericDisplay,
+  samplePolyline
+} from '../src/lib/wrappedAnimation';
+import {
+  MP4_MIME_CANDIDATES,
+  canRecordAnimatedStoryVideo,
+  getSupportedStoryVideoMimeType,
+  getVideoFilenameForModel
+} from '../src/lib/wrappedStoryVideo';
 import {
   INITIAL_AREAS,
   INITIAL_ATTEMPTS,
@@ -836,6 +857,262 @@ verifyCanvasRender('darkSpotlightStory', darkSpotlightStory);
   }
 
   console.log('✓ Instagram Story summary card models, Canvas 2D geometry, safe zones & Web Share verified');
+
+  console.log('--- 9. Testing Story Animation Timeline, Numeric Interpolation, Polyline Sampling & MP4 Capability ---');
+
+  // 9A. Easing & clamping boundaries
+  assert(clamp01(-10) === 0 && clamp01(0) === 0 && clamp01(0.5) === 0.5 && clamp01(2) === 1, 'clamp01 boundaries');
+  assert(clamp01(Number.NaN) === 0 && clamp01(Number.POSITIVE_INFINITY) === 0, 'clamp01 non-finite safety');
+  assert(easeOutCubic(0) === 0 && easeOutCubic(1) === 1, 'easeOutCubic endpoints');
+  assert(easeOutQuart(0) === 0 && easeOutQuart(1) === 1, 'easeOutQuart endpoints');
+  assert(easeInOutCubic(0) === 0 && easeInOutCubic(1) === 1, 'easeInOutCubic endpoints');
+  assert(easeOutBack(0) === 0 && easeOutBack(1) === 1 && easeOutBack(0.65) > 1, 'easeOutBack endpoints & overshoot');
+
+  // 9B. Timeline choreography progression & exact resting parity
+  const animStart = computeStoryAnimationState(0);
+  const animMidKpi = computeStoryAnimationState(1050);
+  const animMidSpark = computeStoryAnimationState(2300);
+  const animMidDna = computeStoryAnimationState(2920);
+  const animEnd = computeStoryAnimationState(STORY_VIDEO_DURATION_MS);
+  const animOver = computeStoryAnimationState(STORY_VIDEO_DURATION_MS + 5000);
+  const animNaN = computeStoryAnimationState(Number.NaN);
+
+  assert(animStart.topBar.alpha > 0, 'Frame 0 topBar must not be completely blank for thumbnails');
+  assert(animStart.dnaTiles[0].alpha === 0 && animStart.footerBanner.alpha === 0, 'Later sections start hidden at 0ms');
+  assert(animMidKpi.kpis[0].alpha > animMidKpi.kpis[3].alpha, 'KPI tiles must stagger in order');
+  assert(animMidSpark.sparklineDraw > 0 && animMidSpark.sparklineDraw < 1, 'Sparkline must be actively tracing mid-timeline');
+  assert(animMidDna.dnaTiles[0].alpha > animMidDna.dnaTiles[3].alpha, 'DNA tiles must stagger in order');
+  assert(
+    animEnd.progress === 1 &&
+      animEnd.topBar.alpha === 1 &&
+      animEnd.topBar.slideY === 0 &&
+      animEnd.sparklineDraw === 1 &&
+      animEnd.kpis.every((k) => k.alpha === 1 && k.slideY === 0 && k.countProgress === 1) &&
+      animEnd.dnaTiles.every((d) => d.alpha === 1 && d.slideY === 0 && d.countProgress === 1) &&
+      animEnd.footerBanner.alpha === 1 &&
+      animEnd.brandFooter.alpha === 1,
+    'Animation state at STORY_VIDEO_DURATION_MS must reach exact resting parity'
+  );
+  assert(animOver.progress === 1 && animNaN.progress === 1, 'Out-of-bounds / NaN elapsedMs must safely settle to 1');
+
+  // 9C. Numeric display count-up interpolation (must preserve formatting & ignore grades/text)
+  assert(interpolateNumericDisplay('83', 0) === '0', 'Integer at 0');
+  assert(interpolateNumericDisplay('83', 0.5) === '42', `Integer at 0.5: got ${interpolateNumericDisplay('83', 0.5)}`);
+  assert(interpolateNumericDisplay('83', 1) === '83', 'Integer at 1');
+  assert(interpolateNumericDisplay('1,549', 0.9) === '1,394', `Comma integer at 0.9: got ${interpolateNumericDisplay('1,549', 0.9)}`);
+  assert(interpolateNumericDisplay('~373.5m', 0) === '~0.0m', `Meters decimal at 0: got ${interpolateNumericDisplay('~373.5m', 0)}`);
+  assert(interpolateNumericDisplay('~373.5m', 1) === '~373.5m', 'Meters decimal at 1');
+  assert(interpolateNumericDisplay('~225m', 0) === '~0m', `Meters integer at 0: got ${interpolateNumericDisplay('~225m', 0)}`);
+  assert(interpolateNumericDisplay('71%', 0) === '0%', 'Percentage at 0');
+  assert(interpolateNumericDisplay('14 Sends', 0) === '0 Sends', `Sends suffix at 0: got ${interpolateNumericDisplay('14 Sends', 0)}`);
+  assert(interpolateNumericDisplay('14 Sends', 0.08) === '1 Send', `Singular send mid-count: got ${interpolateNumericDisplay('14 Sends', 0.08)}`);
+  assert(interpolateNumericDisplay('1 Send', 0) === '0 Sends', `Plural 0 sends from singular target: got ${interpolateNumericDisplay('1 Send', 0)}`);
+  assert(interpolateNumericDisplay('6 Tries', 0.5) === '3 Tries', `Tries suffix at 0.5: got ${interpolateNumericDisplay('6 Tries', 0.5)}`);
+  assert(interpolateNumericDisplay('1 Try', 0) === '0 Tries', `Plural 0 tries from singular target: got ${interpolateNumericDisplay('1 Try', 0)}`);
+  // Non-countable grades & labels MUST NOT be mangled!
+  for (const literal of ['V5', 'V10+', 'VB', '6A+', '7B', 'Purple', '—', 'Bee']) {
+    assert(
+      interpolateNumericDisplay(literal, 0) === literal &&
+        interpolateNumericDisplay(literal, 0.5) === literal,
+      `Non-countable "${literal}" must stay untouched during interpolation`
+    );
+  }
+
+  // 9D. Polyline arc-length sampling & peak vertex fraction
+  const emptyPoly = samplePolyline([], 0.5);
+  assert(emptyPoly.points.length === 0 && emptyPoly.tip === null, 'Empty polyline safe');
+  const singlePoly = samplePolyline([{ x: 10, y: 20 }], 0.5);
+  assert(singlePoly.points.length === 1 && singlePoly.tip?.x === 10, 'Single-point polyline safe');
+  const lShape = [
+    { x: 0, y: 0 },
+    { x: 100, y: 0 },
+    { x: 100, y: 100 }
+  ];
+  const halfL = samplePolyline(lShape, 0.5);
+  assert(
+    halfL.tip !== null && Math.abs(halfL.tip.x - 100) < 0.01 && Math.abs(halfL.tip.y - 0) < 0.01,
+    `L-shape 0.5 tip should be (100,0), got ${JSON.stringify(halfL.tip)}`
+  );
+  const threeQuarterL = samplePolyline(lShape, 0.75);
+  assert(
+    threeQuarterL.tip !== null &&
+      Math.abs(threeQuarterL.tip.x - 100) < 0.01 &&
+      Math.abs(threeQuarterL.tip.y - 50) < 0.01,
+    `L-shape 0.75 tip should be (100,50), got ${JSON.stringify(threeQuarterL.tip)}`
+  );
+  assert(
+    Math.abs(getPolylineVertexFraction(lShape, 1) - 0.5) < 0.01,
+    'Corner of equal-leg L-shape must lie at vertex fraction 0.5'
+  );
+  // Zero-length duplicate points must never produce NaN
+  const dupPoly = samplePolyline([{ x: 5, y: 5 }, { x: 5, y: 5 }], 0.5);
+  assert(dupPoly.tip !== null && Number.isFinite(dupPoly.tip.x), 'Duplicate points must not yield NaN');
+
+  // Time-based Peak dot spring pop must smoothly overshoot even when peak is at the very end (peakFraction === 1)
+  const endPeakBefore = computeSparklinePeakPop(2600, 1);
+  const endPeakArrival = computeSparklinePeakPop(2800, 1);
+  const endPeakOvershoot = computeSparklinePeakPop(2980, 1);
+  const endPeakRest = computeSparklinePeakPop(STORY_VIDEO_DURATION_MS, 1);
+  assert(endPeakBefore.scale === 0, 'End-peak dot stays hidden before line arrives');
+  assert(
+    endPeakArrival.popT > 0 && endPeakArrival.popT < 0.25,
+    `End-peak dot must start smoothly at 2800ms rather than snapping (got popT=${endPeakArrival.popT})`
+  );
+  assert(
+    endPeakOvershoot.scale > 1.0,
+    `End-peak dot must reach spring overshoot after 2800ms (got scale=${endPeakOvershoot.scale})`
+  );
+  assert(endPeakRest.popT === 1 && endPeakRest.scale === 1, 'Peak pop must settle to exact 1.0 at rest');
+
+  // 9E. Multi-frame animated Canvas 2D geometry, save/restore balance & safe-zone checks
+  const frameTimestamps = [0, 250, 800, 1400, 2000, 2400, 3000, 3800, 4600, STORY_VIDEO_DURATION_MS];
+  const verifyAnimatedCanvasFrames = (label: string, model: ReturnType<typeof buildStoryCardModel>) => {
+    for (const ts of frameTimestamps) {
+      let saveDepth = 0;
+      let currentFontSize = 24;
+      const assertFinite = (name: string, ...nums: number[]) => {
+        for (const n of nums) {
+          if (!Number.isFinite(n)) {
+            throw new Error(`${label}@${ts}ms: non-finite number in ${name}: ${nums.join(', ')}`);
+          }
+        }
+      };
+      const mockGradient = {
+        addColorStop: (offset: number, color: string) => {
+          assertFinite('addColorStop', offset);
+          assert(offset >= 0 && offset <= 1 && typeof color === 'string', `${label}@${ts}ms: invalid color stop`);
+        }
+      };
+      const mockCtx = {
+        fillStyle: '',
+        strokeStyle: '',
+        globalAlpha: 1,
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        textAlign: 'left',
+        textBaseline: 'alphabetic',
+        set font(v: string) {
+          const m = /(\d+(?:\.\d+)?)px/.exec(v);
+          if (m) currentFontSize = Number(m[1]);
+        },
+        save: () => {
+          saveDepth += 1;
+        },
+        restore: () => {
+          saveDepth -= 1;
+          assert(saveDepth >= 0, `${label}@${ts}ms: unbalanced ctx.restore()`);
+        },
+        translate: (x: number, y: number) => assertFinite('translate', x, y),
+        scale: (x: number, y: number) => assertFinite('scale', x, y),
+        setLineDash: () => {},
+        beginPath: () => {},
+        closePath: () => {},
+        moveTo: (x: number, y: number) => assertFinite('moveTo', x, y),
+        lineTo: (x: number, y: number) => assertFinite('lineTo', x, y),
+        arcTo: (x1: number, y1: number, x2: number, y2: number, r: number) => {
+          assertFinite('arcTo', x1, y1, x2, y2, r);
+          assert(r >= 0, `${label}@${ts}ms: negative arcTo radius ${r}`);
+        },
+        arc: (x: number, y: number, r: number, start: number, end: number) => {
+          assertFinite('arc', x, y, r, start, end);
+          assert(r >= 0, `${label}@${ts}ms: negative arc radius ${r}`);
+        },
+        fill: () => {},
+        stroke: () => {},
+        fillRect: (x: number, y: number, w: number, h: number) => assertFinite('fillRect', x, y, w, h),
+        fillText: (text: string, x: number, y: number) => {
+          assertFinite('fillText', x, y);
+          assert(typeof text === 'string' && !text.includes('NaN'), `${label}@${ts}ms: invalid fillText "${text}"`);
+          assert(
+            y >= STORY_SAFE_TOP_Y && y <= STORY_SAFE_BOTTOM_Y,
+            `${label}@${ts}ms: fillText "${text}" at y=${y} outside safe zone`
+          );
+        },
+        measureText: (text: string) => ({ width: text.length * currentFontSize * 0.6 }),
+        createLinearGradient: (x0: number, y0: number, x1: number, y1: number) => {
+          assertFinite('createLinearGradient', x0, y0, x1, y1);
+          return mockGradient;
+        },
+        createRadialGradient: (x0: number, y0: number, r0: number, x1: number, y1: number, r1: number) => {
+          assertFinite('createRadialGradient', x0, y0, r0, x1, y1, r1);
+          assert(r0 >= 0 && r1 >= 0, `${label}@${ts}ms: negative radial gradient radius`);
+          return mockGradient;
+        }
+      };
+
+      const mockCanvas = {
+        width: 0,
+        height: 0,
+        getContext: (type: string) => (type === '2d' ? mockCtx : null)
+      } as unknown as HTMLCanvasElement;
+
+      renderWrappedStoryFrame(mockCanvas, model, ts);
+      assert(saveDepth === 0, `${label}@${ts}ms: unbalanced save/restore depth=${saveDepth}`);
+    }
+  };
+
+  verifyAnimatedCanvasFrames('u1Story', u1Story);
+  verifyAnimatedCanvasFrames('crewStory', crewStory);
+  verifyAnimatedCanvasFrames('emptyStory', emptyStory);
+  verifyAnimatedCanvasFrames('beeStory', beeStory);
+  verifyAnimatedCanvasFrames('darkSpotlightStory', darkSpotlightStory);
+
+  // 9F. Video filename, H.264 Level 4.0+ MIME ordering & browser MP4 capability probing
+  assert(
+    !MP4_MIME_CANDIDATES.some((m) => m.includes('42E01E') || m.includes('4D401F')),
+    'MP4_MIME_CANDIDATES must not request under-leveled SD/720p H.264 Level 3.0/3.1 for 1080x1920'
+  );
+  assert(
+    MP4_MIME_CANDIDATES[0].includes('28'),
+    `First MP4 candidate should target H.264 Level 4.0 (0x28) for 1080x1920, got ${MP4_MIME_CANDIDATES[0]}`
+  );
+  assert(buildStoryVideoFilename('crew', 'Ignored') === 'wham-wrapped-crew.mp4', 'Crew MP4 filename');
+  assert(buildStoryVideoFilename('individual', 'Alex') === 'wham-wrapped-alex.mp4', 'Individual MP4 filename');
+  assert(getVideoFilenameForModel(u1Story) === 'wham-wrapped-alex.mp4', 'Model MP4 filename helper');
+  assert(
+    getSupportedStoryVideoMimeType() === null && !canRecordAnimatedStoryVideo(),
+    'Node environment without browser APIs must report MP4 recording unsupported'
+  );
+
+  // Mock browser globals to test WebM-only rejection vs MP4 detection
+  const origWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const origMR = Object.getOwnPropertyDescriptor(globalThis, 'MediaRecorder');
+  const origCanvas = Object.getOwnPropertyDescriptor(globalThis, 'HTMLCanvasElement');
+  try {
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: {} });
+    Object.defineProperty(globalThis, 'HTMLCanvasElement', {
+      configurable: true,
+      value: { prototype: { captureStream: () => ({}) } }
+    });
+    // WebM-only browser must return null (falls back to static PNG for Instagram)
+    Object.defineProperty(globalThis, 'MediaRecorder', {
+      configurable: true,
+      value: { isTypeSupported: (mime: string) => mime.startsWith('video/webm') }
+    });
+    assert(
+      getSupportedStoryVideoMimeType() === null && !canRecordAnimatedStoryVideo(),
+      'WebM-only browser must fall back to static PNG'
+    );
+    // Safari/Chrome MP4 browser must return supported MP4 MIME
+    Object.defineProperty(globalThis, 'MediaRecorder', {
+      configurable: true,
+      value: { isTypeSupported: (mime: string) => mime === 'video/mp4' }
+    });
+    assert(
+      getSupportedStoryVideoMimeType() === 'video/mp4' && canRecordAnimatedStoryVideo(),
+      'Browser supporting video/mp4 must enable animated video export'
+    );
+  } finally {
+    if (origWindow) Object.defineProperty(globalThis, 'window', origWindow);
+    else delete (globalThis as { window?: unknown }).window;
+    if (origMR) Object.defineProperty(globalThis, 'MediaRecorder', origMR);
+    else delete (globalThis as { MediaRecorder?: unknown }).MediaRecorder;
+    if (origCanvas) Object.defineProperty(globalThis, 'HTMLCanvasElement', origCanvas);
+    else delete (globalThis as { HTMLCanvasElement?: unknown }).HTMLCanvasElement;
+  }
+
+  console.log('✓ Story animation timeline, multi-frame Canvas 2D geometry & MP4 capability checks verified');
   console.log('✓ All Wham Wrapped tests PASSED cleanly!');
 })().catch((err) => {
   console.error(err);

@@ -1,5 +1,15 @@
 import { HOLD_COLORS, normalizeHoldColor } from '../types';
 import { WrappedData } from './wrappedEngine';
+import {
+  STORY_VIDEO_DURATION_MS,
+  StoryAnimationState,
+  clamp01,
+  computeSparklinePeakPop,
+  computeStoryAnimationState,
+  getPolylineVertexFraction,
+  interpolateNumericDisplay,
+  samplePolyline
+} from './wrappedAnimation';
 
 export const STORY_CARD_WIDTH = 1080;
 export const STORY_CARD_HEIGHT = 1920;
@@ -138,6 +148,16 @@ export function buildStoryFilename(mode: 'individual' | 'crew', displayName?: st
   return slug ? `wham-wrapped-${slug}.png` : 'wham-wrapped.png';
 }
 
+/**
+ * Builds a filesystem-safe MP4 filename for the animated story video.
+ */
+export function buildStoryVideoFilename(
+  mode: 'individual' | 'crew',
+  displayName?: string | null
+): string {
+  return buildStoryFilename(mode, displayName).replace(/\.png$/i, '.mp4');
+}
+
 function formatShortDateKey(dateKey: string): string {
   const parts = dateKey.split('-').map(Number);
   if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return dateKey;
@@ -165,8 +185,8 @@ function formatVerticalLandmarkLine(data: WrappedData): string {
 function formatMetersDisplay(meters: number): string {
   if (!Number.isFinite(meters) || meters <= 0) return '0m';
   return Number.isInteger(meters)
-    ? `~${meters.toLocaleString()}m`
-    : `~${meters.toLocaleString(undefined, { maximumFractionDigits: 1 })}m`;
+    ? `~${meters.toLocaleString('en-US')}m`
+    : `~${meters.toLocaleString('en-US', { maximumFractionDigits: 1 })}m`;
 }
 
 /**
@@ -210,16 +230,16 @@ export function buildStoryCardModel(
   // -------------------------------------------------------------------------
   const kpiSends: StoryKpiTile = {
     label: 'TOTAL SENDS',
-    value: yearInNumbers.totalSends.toLocaleString(),
+    value: yearInNumbers.totalSends.toLocaleString('en-US'),
     sublabel: isCrew
-      ? `${yearInNumbers.uniqueBouldersSent.toLocaleString()} unique problems`
-      : `${yearInNumbers.totalTries.toLocaleString()} tries pulled`,
+      ? `${yearInNumbers.uniqueBouldersSent.toLocaleString('en-US')} unique problems`
+      : `${yearInNumbers.totalTries.toLocaleString('en-US')} tries pulled`,
     valueColor: '#34D399'
   };
 
   const kpiFlashes: StoryKpiTile = {
     label: 'FLASHES',
-    value: yearInNumbers.totalFlashes.toLocaleString(),
+    value: yearInNumbers.totalFlashes.toLocaleString('en-US'),
     sublabel:
       yearInNumbers.totalSends > 0 ? `${flashRatePct}% flash rate` : 'First-go tops',
     valueColor: '#FBBF24'
@@ -246,7 +266,7 @@ export function buildStoryCardModel(
     else if (indArc.peakTopPercentile !== null) parts.push(`Top ${indArc.peakTopPercentile}%`);
     kpiFourth = {
       label: 'PEAK 60D ELO',
-      value: indArc.peakElo.toLocaleString(),
+      value: indArc.peakElo.toLocaleString('en-US'),
       sublabel: parts.join(' · ') || indArc.peakTitle || 'Peak form',
       valueColor: safeAccent,
       isAccent: true
@@ -254,7 +274,7 @@ export function buildStoryCardModel(
   } else if (crewLeader && crewLeader.arc.peakElo !== null) {
     kpiFourth = {
       label: 'HIGHEST PEAK ELO',
-      value: crewLeader.arc.peakElo.toLocaleString(),
+      value: crewLeader.arc.peakElo.toLocaleString('en-US'),
       sublabel: `${crewLeader.climber.display_name}${crewLeader.arc.peakGradeEquivalent ? ` · ${crewLeader.arc.peakGradeEquivalent}` : ''}`,
       valueColor: safeAccent,
       isAccent: true
@@ -262,7 +282,7 @@ export function buildStoryCardModel(
   } else {
     kpiFourth = {
       label: 'SESSION DAYS',
-      value: yearInNumbers.sessionDaysCount.toLocaleString(),
+      value: yearInNumbers.sessionDaysCount.toLocaleString('en-US'),
       sublabel:
         yearInNumbers.longestWeeklyStreak > 0
           ? `${yearInNumbers.longestWeeklyStreak} wk best streak`
@@ -383,7 +403,7 @@ export function buildStoryCardModel(
     ? biggestSession.sendsCount > 0
       ? {
           label: 'BIGGEST SESSION',
-          value: `${biggestSession.sendsCount.toLocaleString()} ${biggestSession.sendsCount === 1 ? 'Send' : 'Sends'}`,
+          value: `${biggestSession.sendsCount.toLocaleString('en-US')} ${biggestSession.sendsCount === 1 ? 'Send' : 'Sends'}`,
           sublabel:
             biggestSession.flashesCount > 0
               ? `${formatShortDateKey(biggestSession.dateKey)} · ${biggestSession.flashesCount} ${biggestSession.flashesCount === 1 ? 'flash' : 'flashes'}`
@@ -391,7 +411,7 @@ export function buildStoryCardModel(
         }
       : {
           label: 'BIGGEST SESSION',
-          value: `${biggestSession.triesCount.toLocaleString()} ${biggestSession.triesCount === 1 ? 'Try' : 'Tries'}`,
+          value: `${biggestSession.triesCount.toLocaleString('en-US')} ${biggestSession.triesCount === 1 ? 'Try' : 'Tries'}`,
           sublabel: `${formatShortDateKey(biggestSession.dateKey)} · ${biggestSession.gymName}`
         }
     : {
@@ -687,10 +707,38 @@ function drawHoldSwatchOnCanvas(
   ctx.restore();
 }
 
+function withAnimatedLayer(
+  ctx: CanvasRenderingContext2D,
+  alpha: number,
+  slideY: number,
+  draw: () => void
+): void {
+  const safeAlpha = clamp01(alpha);
+  if (safeAlpha <= 0.005) return;
+  const safeSlideY = Number.isFinite(slideY) ? slideY : 0;
+  if (safeAlpha >= 0.999 && Math.abs(safeSlideY) < 0.05) {
+    draw();
+    return;
+  }
+  ctx.save();
+  const prevAlpha = typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
+    ? ctx.globalAlpha
+    : 1;
+  ctx.globalAlpha = prevAlpha * safeAlpha;
+  if (Math.abs(safeSlideY) >= 0.05) {
+    ctx.translate(0, safeSlideY);
+  }
+  draw();
+  ctx.restore();
+}
+
 function drawBackgroundAtmosphere(
   ctx: CanvasRenderingContext2D,
-  accentColor: string
+  accentColor: string,
+  glowPulse = 1
 ): void {
+  const pulse = Number.isFinite(glowPulse) ? Math.max(0.5, Math.min(1.25, glowPulse)) : 1;
+
   // Base deep carbon background
   ctx.fillStyle = '#080A0F';
   ctx.fillRect(0, 0, STORY_CARD_WIDTH, STORY_CARD_HEIGHT);
@@ -704,16 +752,16 @@ function drawBackgroundAtmosphere(
   ctx.fillRect(0, 0, STORY_CARD_WIDTH, STORY_CARD_HEIGHT);
 
   // Architectural corner glow (top-right in active accent color)
-  const topGlow = ctx.createRadialGradient(920, 210, 20, 920, 210, 660);
-  topGlow.addColorStop(0, hexToRgba(accentColor, 0.28));
-  topGlow.addColorStop(0.5, hexToRgba(accentColor, 0.08));
+  const topGlow = ctx.createRadialGradient(920, 210, 20, 920, 210, Math.round(660 * pulse));
+  topGlow.addColorStop(0, hexToRgba(accentColor, 0.28 * pulse));
+  topGlow.addColorStop(0.5, hexToRgba(accentColor, 0.08 * pulse));
   topGlow.addColorStop(1, hexToRgba(accentColor, 0));
   ctx.fillStyle = topGlow;
   ctx.fillRect(0, 0, STORY_CARD_WIDTH, 1000);
 
   // Secondary subtle bottom-left glow
-  const bottomGlow = ctx.createRadialGradient(140, 1680, 20, 140, 1680, 620);
-  bottomGlow.addColorStop(0, hexToRgba(accentColor, 0.16));
+  const bottomGlow = ctx.createRadialGradient(140, 1680, 20, 140, 1680, Math.round(620 * pulse));
+  bottomGlow.addColorStop(0, hexToRgba(accentColor, 0.16 * pulse));
   bottomGlow.addColorStop(0.55, 'rgba(56, 189, 248, 0.05)');
   bottomGlow.addColorStop(1, 'rgba(8, 10, 15, 0)');
   ctx.fillStyle = bottomGlow;
@@ -752,7 +800,9 @@ function drawHighlightBlock(
   w: number,
   h: number,
   highlight: StoryHighlightBlock,
-  accentColor: string
+  accentColor: string,
+  anim: StoryAnimationState,
+  elapsedMs: number
 ): void {
   const cardGrad = ctx.createLinearGradient(x, y, x + w, y + h);
   cardGrad.addColorStop(0, '#131826');
@@ -883,28 +933,34 @@ function drawHighlightBlock(
         return { x: px, y: py, isPeak: p.isPeak };
       });
 
-      // Area gradient fill
-      if (coords.length > 1) {
+      const drawProgress = clamp01(anim.sparklineDraw);
+      const sampled = samplePolyline(coords, drawProgress);
+      const visiblePoints = sampled.points;
+
+      // Area gradient fill under the traced curve
+      if (visiblePoints.length > 1 && anim.sparklineFillAlpha > 0.01) {
         const areaGrad = ctx.createLinearGradient(0, chartY + 8, 0, chartY + chartH);
-        areaGrad.addColorStop(0, hexToRgba(accentColor, 0.34));
+        areaGrad.addColorStop(0, hexToRgba(accentColor, 0.34 * anim.sparklineFillAlpha));
         areaGrad.addColorStop(1, hexToRgba(accentColor, 0.0));
 
         ctx.beginPath();
-        ctx.moveTo(coords[0].x, coords[0].y);
-        for (let i = 1; i < coords.length; i++) {
-          ctx.lineTo(coords[i].x, coords[i].y);
+        ctx.moveTo(visiblePoints[0].x, visiblePoints[0].y);
+        for (let i = 1; i < visiblePoints.length; i++) {
+          ctx.lineTo(visiblePoints[i].x, visiblePoints[i].y);
         }
-        ctx.lineTo(coords[coords.length - 1].x, chartY + chartH - 6);
-        ctx.lineTo(coords[0].x, chartY + chartH - 6);
+        ctx.lineTo(visiblePoints[visiblePoints.length - 1].x, chartY + chartH - 6);
+        ctx.lineTo(visiblePoints[0].x, chartY + chartH - 6);
         ctx.closePath();
         ctx.fillStyle = areaGrad;
         ctx.fill();
+      }
 
-        // Main line
+      // Main traced sparkline stroke
+      if (visiblePoints.length > 1) {
         ctx.beginPath();
-        ctx.moveTo(coords[0].x, coords[0].y);
-        for (let i = 1; i < coords.length; i++) {
-          ctx.lineTo(coords[i].x, coords[i].y);
+        ctx.moveTo(visiblePoints[0].x, visiblePoints[0].y);
+        for (let i = 1; i < visiblePoints.length; i++) {
+          ctx.lineTo(visiblePoints[i].x, visiblePoints[i].y);
         }
         ctx.strokeStyle = accentColor;
         ctx.lineWidth = 4.5;
@@ -922,16 +978,34 @@ function drawHighlightBlock(
       ctx.lineWidth = 3;
       ctx.stroke();
 
-      // Peak marker
-      const peakCoord = coords.find((c) => c.isPeak) || coords[coords.length - 1];
-      if (peakCoord) {
+      // Active glowing pen tip while tracing
+      if (drawProgress > 0.01 && drawProgress < 0.995 && sampled.tip) {
         ctx.beginPath();
-        ctx.arc(peakCoord.x, peakCoord.y, 14, 0, Math.PI * 2);
-        ctx.fillStyle = hexToRgba(accentColor, 0.24);
+        ctx.arc(sampled.tip.x, sampled.tip.y, 11, 0, Math.PI * 2);
+        ctx.fillStyle = hexToRgba(accentColor, 0.32);
         ctx.fill();
 
         ctx.beginPath();
-        ctx.arc(peakCoord.x, peakCoord.y, 7.5, 0, Math.PI * 2);
+        ctx.arc(sampled.tip.x, sampled.tip.y, 5, 0, Math.PI * 2);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fill();
+      }
+
+      // Peak marker pops in with spring overshoot once the trace reaches it
+      const peakIndex = coords.findIndex((c) => c.isPeak);
+      const resolvedPeakIdx = peakIndex >= 0 ? peakIndex : coords.length - 1;
+      const peakCoord = coords[resolvedPeakIdx];
+      const peakFraction = getPolylineVertexFraction(coords, resolvedPeakIdx);
+      const { popT: peakPopT, scale: peakScale } = computeSparklinePeakPop(elapsedMs, peakFraction);
+
+      if (peakCoord && peakScale > 0.02) {
+        ctx.beginPath();
+        ctx.arc(peakCoord.x, peakCoord.y, Math.max(0, 14 * peakScale), 0, Math.PI * 2);
+        ctx.fillStyle = hexToRgba(accentColor, 0.24 * Math.min(1, peakPopT * 1.4));
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(peakCoord.x, peakCoord.y, Math.max(0, 7.5 * peakScale), 0, Math.PI * 2);
         ctx.fillStyle = accentColor;
         ctx.fill();
         ctx.strokeStyle = '#080A0F';
@@ -941,29 +1015,33 @@ function drawHighlightBlock(
     }
 
     // Axis labels under sparkline
-    const axisY = y + h - 22;
-    ctx.font = `700 19px ${FONT_MONO}`;
-    ctx.textBaseline = 'alphabetic';
+    withAnimatedLayer(ctx, anim.sparklineAxisAlpha, (1 - anim.sparklineAxisAlpha) * 8, () => {
+      const axisY = y + h - 22;
+      ctx.font = `700 19px ${FONT_MONO}`;
+      ctx.textBaseline = 'alphabetic';
 
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#94A3B8';
-    ctx.fillText(highlight.startLabel, chartX + 4, axisY);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#94A3B8';
+      ctx.fillText(highlight.startLabel, chartX + 4, axisY);
 
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#FCD34D';
-    ctx.fillText(highlight.peakLabel, x + w / 2, axisY);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#FCD34D';
+      ctx.fillText(highlight.peakLabel, x + w / 2, axisY);
 
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#94A3B8';
-    ctx.fillText(highlight.endLabel, chartX + chartW - 4, axisY);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#94A3B8';
+      ctx.fillText(highlight.endLabel, chartX + chartW - 4, axisY);
+    });
     ctx.restore();
     return;
   }
 
   // Spotlight variant (Crew duo / Biggest session / Momentum fallback)
   ctx.save();
-  // Accent left vertical pill indicator
-  fillAndStrokeRoundedRect(ctx, x + 22, y + 32, 8, h - 64, 4, accentColor, null, 0);
+  // Accent left vertical pill indicator (grows downward cleanly)
+  const fullPillH = h - 64;
+  const pillH = Math.max(8, fullPillH * clamp01(anim.spotlightBarScaleY));
+  fillAndStrokeRoundedRect(ctx, x + 22, y + 32, 8, pillH, 4, accentColor, null, 0);
 
   const metricBoxW = 216;
   const metricBoxH = 156;
@@ -984,12 +1062,16 @@ function drawHighlightBlock(
     1.5
   );
 
+  const animatedMetricValue = interpolateNumericDisplay(
+    highlight.metricValue,
+    anim.spotlightMetricProgress
+  );
   const metricSize = fitFontSize(ctx, highlight.metricValue, metricBoxW - 28, 60, 34, 700, FONT_MONO);
   ctx.font = `700 ${metricSize}px ${FONT_MONO}`;
   ctx.fillStyle = accentColor;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(highlight.metricValue, metricBoxX + metricBoxW / 2, metricBoxY + metricBoxH / 2 - 14);
+  ctx.fillText(animatedMetricValue, metricBoxX + metricBoxW / 2, metricBoxY + metricBoxH / 2 - 14);
 
   ctx.font = `700 17px ${FONT_MONO}`;
   ctx.fillStyle = '#94A3B8';
@@ -1033,94 +1115,113 @@ function drawHighlightBlock(
 }
 
 /**
- * Draws the complete 1080×1920 Wham Wrapped Instagram Story summary card onto a Canvas element.
+ * Renders a single frame of the 1080×1920 Wham Wrapped story card at `elapsedMs` (0..5500ms).
+ * At `elapsedMs >= STORY_VIDEO_DURATION_MS`, renders the exact completed static card.
  */
-export function renderWrappedStoryToCanvas(
+export function renderWrappedStoryFrame(
   canvas: HTMLCanvasElement,
-  model: WrappedStoryCardModel
+  model: WrappedStoryCardModel,
+  elapsedMs: number = STORY_VIDEO_DURATION_MS
 ): void {
-  canvas.width = STORY_CARD_WIDTH;
-  canvas.height = STORY_CARD_HEIGHT;
+  if (canvas.width !== STORY_CARD_WIDTH) {
+    canvas.width = STORY_CARD_WIDTH;
+  }
+  if (canvas.height !== STORY_CARD_HEIGHT) {
+    canvas.height = STORY_CARD_HEIGHT;
+  }
 
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     throw new Error('Unable to acquire 2D canvas context');
   }
 
+  const anim = computeStoryAnimationState(elapsedMs);
   const { accentColor } = model;
   const badgeInkColor = getContrastingInkColor(accentColor);
   const marginX = 72;
   const contentW = STORY_CARD_WIDTH - marginX * 2; // 936px
 
-  drawBackgroundAtmosphere(ctx, accentColor);
+  drawBackgroundAtmosphere(ctx, accentColor, anim.glowPulse);
 
   // -------------------------------------------------------------------------
   // 1. Safe-Zone Top Brand Bar (y: 216..266 — clears IG Story top UI chrome)
   // -------------------------------------------------------------------------
-  const topY = STORY_SAFE_TOP_Y;
-  const topBadgeSize = 50;
-  drawWhamSquircleBadge(ctx, marginX, topY, topBadgeSize, accentColor, badgeInkColor);
+  withAnimatedLayer(ctx, anim.topBar.alpha, anim.topBar.slideY, () => {
+    const topY = STORY_SAFE_TOP_Y;
+    const topBadgeSize = 50;
+    drawWhamSquircleBadge(ctx, marginX, topY, topBadgeSize, accentColor, badgeInkColor);
 
-  ctx.save();
-  let datePillReservedW = 0;
-  if (model.dateSpanLabel) {
-    const spanText = model.dateSpanLabel.toUpperCase();
-    ctx.font = `700 18px ${FONT_MONO}`;
-    const pillW = Math.min(340, ctx.measureText(spanText).width + 34);
-    const pillH = 40;
-    const pillX = STORY_CARD_WIDTH - marginX - pillW;
-    const pillY = topY + (topBadgeSize - pillH) / 2;
-    datePillReservedW = pillW + 20;
-    fillAndStrokeRoundedRect(
-      ctx,
-      pillX,
-      pillY,
-      pillW,
-      pillH,
-      20,
-      'rgba(17, 21, 32, 0.92)',
-      'rgba(255, 255, 255, 0.12)',
-      1.5
-    );
-    ctx.textAlign = 'center';
+    ctx.save();
+    let datePillReservedW = 0;
+    if (model.dateSpanLabel) {
+      const spanText = model.dateSpanLabel.toUpperCase();
+      ctx.font = `700 18px ${FONT_MONO}`;
+      const pillW = Math.min(340, ctx.measureText(spanText).width + 34);
+      const pillH = 40;
+      const pillX = STORY_CARD_WIDTH - marginX - pillW;
+      const pillY = topY + (topBadgeSize - pillH) / 2;
+      datePillReservedW = pillW + 20;
+      fillAndStrokeRoundedRect(
+        ctx,
+        pillX,
+        pillY,
+        pillW,
+        pillH,
+        20,
+        'rgba(17, 21, 32, 0.92)',
+        'rgba(255, 255, 255, 0.12)',
+        1.5
+      );
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#CBD5E1';
+      ctx.fillText(truncateCanvasText(ctx, spanText, pillW - 22), pillX + pillW / 2, pillY + pillH / 2 + 1);
+    }
+
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#CBD5E1';
-    ctx.fillText(truncateCanvasText(ctx, spanText, pillW - 22), pillX + pillW / 2, pillY + pillH / 2 + 1);
-  }
-
-  ctx.textBaseline = 'middle';
-  ctx.textAlign = 'left';
-  ctx.font = `700 22px ${FONT_MONO}`;
-  ctx.fillStyle = accentColor;
-  drawTrackedText(
-    ctx,
-    model.kicker,
-    marginX + topBadgeSize + 18,
-    topY + topBadgeSize / 2 + 1,
-    2.2,
-    contentW - topBadgeSize - 18 - datePillReservedW
-  );
-  ctx.restore();
+    ctx.textAlign = 'left';
+    ctx.font = `700 22px ${FONT_MONO}`;
+    ctx.fillStyle = accentColor;
+    drawTrackedText(
+      ctx,
+      model.kicker,
+      marginX + topBadgeSize + 18,
+      topY + topBadgeSize / 2 + 1,
+      2.2,
+      contentW - topBadgeSize - 18 - datePillReservedW
+    );
+    ctx.restore();
+  });
 
   // -------------------------------------------------------------------------
   // 2. Hero Title & Subtitle (y: 294..424)
   // -------------------------------------------------------------------------
-  ctx.save();
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'alphabetic';
+  withAnimatedLayer(ctx, anim.heroTitle.alpha, anim.heroTitle.slideY, () => {
+    ctx.save();
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
 
-  const titleFontSize = fitFontSize(ctx, model.title, contentW, 72, 44, 800, FONT_DISPLAY);
-  ctx.font = `800 ${titleFontSize}px ${FONT_DISPLAY}`;
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillText(truncateCanvasText(ctx, model.title, contentW), marginX, 354);
+    const titleFontSize = fitFontSize(ctx, model.title, contentW, 72, 44, 800, FONT_DISPLAY);
+    ctx.font = `800 ${titleFontSize}px ${FONT_DISPLAY}`;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText(truncateCanvasText(ctx, model.title, contentW), marginX, 354);
+    ctx.restore();
+  });
 
-  // Accent bar + subtitle
-  fillAndStrokeRoundedRect(ctx, marginX, 374, 72, 6, 3, accentColor, null, 0);
+  if (anim.accentBarScaleX > 0.01) {
+    const barW = Math.max(6, 72 * clamp01(anim.accentBarScaleX));
+    fillAndStrokeRoundedRect(ctx, marginX, 374, barW, 6, 3, accentColor, null, 0);
+  }
 
-  ctx.font = `600 26px ${FONT_DISPLAY}`;
-  ctx.fillStyle = '#94A3B8';
-  ctx.fillText(truncateCanvasText(ctx, model.subtitle, contentW), marginX, 418);
-  ctx.restore();
+  withAnimatedLayer(ctx, anim.heroSubtitle.alpha, anim.heroSubtitle.slideY, () => {
+    ctx.save();
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.font = `600 26px ${FONT_DISPLAY}`;
+    ctx.fillStyle = '#94A3B8';
+    ctx.fillText(truncateCanvasText(ctx, model.subtitle, contentW), marginX, 418);
+    ctx.restore();
+  });
 
   // -------------------------------------------------------------------------
   // 3. 2×2 Hero KPI Grid (y: 448..792)
@@ -1131,43 +1232,47 @@ export function renderWrappedStoryToCanvas(
   const kpiStartY = 448;
 
   model.kpis.forEach((tile, idx) => {
-    const col = idx % 2;
-    const row = Math.floor(idx / 2);
-    const tx = marginX + col * (kpiW + kpiGap);
-    const ty = kpiStartY + row * (kpiH + kpiGap);
+    const motion = anim.kpis[idx];
+    withAnimatedLayer(ctx, motion.alpha, motion.slideY, () => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const tx = marginX + col * (kpiW + kpiGap);
+      const ty = kpiStartY + row * (kpiH + kpiGap);
 
-    const bg = tile.isAccent
-      ? (() => {
-          const g = ctx.createLinearGradient(tx, ty, tx + kpiW, ty + kpiH);
-          g.addColorStop(0, hexToRgba(accentColor, 0.14));
-          g.addColorStop(1, '#111520');
-          return g;
-        })()
-      : '#111520';
+      const bg = tile.isAccent
+        ? (() => {
+            const g = ctx.createLinearGradient(tx, ty, tx + kpiW, ty + kpiH);
+            g.addColorStop(0, hexToRgba(accentColor, 0.14));
+            g.addColorStop(1, '#111520');
+            return g;
+          })()
+        : '#111520';
 
-    const border = tile.isAccent ? hexToRgba(accentColor, 0.4) : 'rgba(255, 255, 255, 0.08)';
-    fillAndStrokeRoundedRect(ctx, tx, ty, kpiW, kpiH, 26, bg, border, 1.5);
+      const border = tile.isAccent ? hexToRgba(accentColor, 0.4) : 'rgba(255, 255, 255, 0.08)';
+      fillAndStrokeRoundedRect(ctx, tx, ty, kpiW, kpiH, 26, bg, border, 1.5);
 
-    ctx.save();
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
+      ctx.save();
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
 
-    // Label
-    ctx.font = `700 19px ${FONT_MONO}`;
-    ctx.fillStyle = '#94A3B8';
-    drawTrackedText(ctx, tile.label, tx + 28, ty + 42, 1.4, kpiW - 56);
+      // Label
+      ctx.font = `700 19px ${FONT_MONO}`;
+      ctx.fillStyle = '#94A3B8';
+      drawTrackedText(ctx, tile.label, tx + 28, ty + 42, 1.4, kpiW - 56);
 
-    // Value
-    const valSize = fitFontSize(ctx, tile.value, kpiW - 56, 62, 38, 700, FONT_MONO);
-    ctx.font = `700 ${valSize}px ${FONT_MONO}`;
-    ctx.fillStyle = tile.valueColor;
-    ctx.fillText(truncateCanvasText(ctx, tile.value, kpiW - 56), tx + 28, ty + 108);
+      // Value (fit font size using final value so text never jumps size while counting up)
+      const displayVal = interpolateNumericDisplay(tile.value, motion.countProgress);
+      const valSize = fitFontSize(ctx, tile.value, kpiW - 56, 62, 38, 700, FONT_MONO);
+      ctx.font = `700 ${valSize}px ${FONT_MONO}`;
+      ctx.fillStyle = tile.valueColor;
+      ctx.fillText(truncateCanvasText(ctx, displayVal, kpiW - 56), tx + 28, ty + 108);
 
-    // Sublabel
-    ctx.font = `600 21px ${FONT_DISPLAY}`;
-    ctx.fillStyle = '#94A3B8';
-    ctx.fillText(truncateCanvasText(ctx, tile.sublabel, kpiW - 56), tx + 28, ty + 140);
-    ctx.restore();
+      // Sublabel
+      ctx.font = `600 21px ${FONT_DISPLAY}`;
+      ctx.fillStyle = '#94A3B8';
+      ctx.fillText(truncateCanvasText(ctx, tile.sublabel, kpiW - 56), tx + 28, ty + 140);
+      ctx.restore();
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -1175,7 +1280,19 @@ export function renderWrappedStoryToCanvas(
   // -------------------------------------------------------------------------
   const highlightY = 814;
   const highlightH = 280;
-  drawHighlightBlock(ctx, marginX, highlightY, contentW, highlightH, model.highlight, accentColor);
+  withAnimatedLayer(ctx, anim.highlightCard.alpha, anim.highlightCard.slideY, () => {
+    drawHighlightBlock(
+      ctx,
+      marginX,
+      highlightY,
+      contentW,
+      highlightH,
+      model.highlight,
+      accentColor,
+      anim,
+      elapsedMs
+    );
+  });
 
   // -------------------------------------------------------------------------
   // 5. 2×2 Climbing DNA Grid (y: 1116..1432)
@@ -1186,165 +1303,183 @@ export function renderWrappedStoryToCanvas(
   const dnaH = 148;
 
   model.dnaTiles.forEach((tile, idx) => {
-    const col = idx % 2;
-    const row = Math.floor(idx / 2);
-    const tx = marginX + col * (dnaW + dnaGap);
-    const ty = dnaStartY + row * (dnaH + dnaGap);
+    const motion = anim.dnaTiles[idx];
+    withAnimatedLayer(ctx, motion.alpha, motion.slideY, () => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const tx = marginX + col * (dnaW + dnaGap);
+      const ty = dnaStartY + row * (dnaH + dnaGap);
 
-    fillAndStrokeRoundedRect(
-      ctx,
-      tx,
-      ty,
-      dnaW,
-      dnaH,
-      24,
-      '#111520',
-      'rgba(255, 255, 255, 0.08)',
-      1.5
-    );
+      fillAndStrokeRoundedRect(
+        ctx,
+        tx,
+        ty,
+        dnaW,
+        dnaH,
+        24,
+        '#111520',
+        'rgba(255, 255, 255, 0.08)',
+        1.5
+      );
 
-    ctx.save();
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
+      ctx.save();
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
 
-    // Label
-    ctx.font = `700 18px ${FONT_MONO}`;
-    ctx.fillStyle = '#94A3B8';
-    drawTrackedText(ctx, tile.label, tx + 26, ty + 40, 1.4, dnaW - 52);
+      // Label
+      ctx.font = `700 18px ${FONT_MONO}`;
+      ctx.fillStyle = '#94A3B8';
+      drawTrackedText(ctx, tile.label, tx + 26, ty + 40, 1.4, dnaW - 52);
 
-    // Value (optional hold swatch dot dynamically aligned to font size)
-    let valueX = tx + 26;
-    let valueMaxW = dnaW - 52;
-    const valueBaselineY = ty + 92;
-    if (tile.holdColor) {
-      valueX = tx + 70;
-      valueMaxW = dnaW - 96;
-    }
+      // Value (optional hold swatch dot dynamically aligned to font size)
+      let valueX = tx + 26;
+      let valueMaxW = dnaW - 52;
+      const valueBaselineY = ty + 92;
+      if (tile.holdColor) {
+        valueX = tx + 70;
+        valueMaxW = dnaW - 96;
+      }
 
-    const valSize = fitFontSize(ctx, tile.value, valueMaxW, 38, 24, 800, FONT_DISPLAY);
-    if (tile.holdColor) {
-      const swatchRadius = Math.max(12, Math.min(15, Math.round(valSize * 0.38)));
-      const swatchCy = valueBaselineY - valSize * 0.34;
-      drawHoldSwatchOnCanvas(ctx, tx + 42, swatchCy, swatchRadius, tile.holdColor, tile.holdHex);
-    }
+      const displayVal = interpolateNumericDisplay(tile.value, motion.countProgress);
+      const valSize = fitFontSize(ctx, tile.value, valueMaxW, 38, 24, 800, FONT_DISPLAY);
+      if (tile.holdColor) {
+        const swatchRadius = Math.max(12, Math.min(15, Math.round(valSize * 0.38)));
+        const swatchCy = valueBaselineY - valSize * 0.34;
+        drawHoldSwatchOnCanvas(ctx, tx + 42, swatchCy, swatchRadius, tile.holdColor, tile.holdHex);
+      }
 
-    ctx.font = `800 ${valSize}px ${FONT_DISPLAY}`;
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillText(truncateCanvasText(ctx, tile.value, valueMaxW), valueX, valueBaselineY);
+      ctx.font = `800 ${valSize}px ${FONT_DISPLAY}`;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(truncateCanvasText(ctx, displayVal, valueMaxW), valueX, valueBaselineY);
 
-    // Sublabel
-    ctx.font = `600 20px ${FONT_DISPLAY}`;
-    ctx.fillStyle = '#94A3B8';
-    ctx.fillText(truncateCanvasText(ctx, tile.sublabel, dnaW - 52), tx + 26, ty + 124);
-    ctx.restore();
+      // Sublabel
+      ctx.font = `600 20px ${FONT_DISPLAY}`;
+      ctx.fillStyle = '#94A3B8';
+      ctx.fillText(truncateCanvasText(ctx, tile.sublabel, dnaW - 52), tx + 26, ty + 124);
+      ctx.restore();
+    });
   });
 
   // -------------------------------------------------------------------------
   // 6. Bottom Callout Strip (y: 1454..1590)
   // -------------------------------------------------------------------------
-  const bannerY = 1454;
-  const bannerH = 136;
-  const bannerGrad = ctx.createLinearGradient(marginX, bannerY, marginX + contentW, bannerY);
-  bannerGrad.addColorStop(0, hexToRgba(accentColor, 0.14));
-  bannerGrad.addColorStop(0.55, '#131724');
-  bannerGrad.addColorStop(1, '#111520');
+  withAnimatedLayer(ctx, anim.footerBanner.alpha, anim.footerBanner.slideY, () => {
+    const bannerY = 1454;
+    const bannerH = 136;
+    const bannerGrad = ctx.createLinearGradient(marginX, bannerY, marginX + contentW, bannerY);
+    bannerGrad.addColorStop(0, hexToRgba(accentColor, 0.14));
+    bannerGrad.addColorStop(0.55, '#131724');
+    bannerGrad.addColorStop(1, '#111520');
 
-  fillAndStrokeRoundedRect(
-    ctx,
-    marginX,
-    bannerY,
-    contentW,
-    bannerH,
-    26,
-    bannerGrad,
-    hexToRgba(accentColor, 0.3),
-    1.5
-  );
+    fillAndStrokeRoundedRect(
+      ctx,
+      marginX,
+      bannerY,
+      contentW,
+      bannerH,
+      26,
+      bannerGrad,
+      hexToRgba(accentColor, 0.3),
+      1.5
+    );
 
-  const halfW = contentW / 2;
-  // Center divider
-  ctx.save();
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(marginX + halfW, bannerY + 24);
-  ctx.lineTo(marginX + halfW, bannerY + bannerH - 24);
-  ctx.stroke();
+    const halfW = contentW / 2;
+    // Center divider
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(marginX + halfW, bannerY + 24);
+    ctx.lineTo(marginX + halfW, bannerY + bannerH - 24);
+    ctx.stroke();
 
-  // Left & Right columns
-  const drawBannerCol = (
-    colX: number,
-    colW: number,
-    label: string,
-    value: string,
-    sub: string,
-    valColor: string
-  ) => {
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
+    // Left & Right columns
+    const drawBannerCol = (
+      colX: number,
+      colW: number,
+      label: string,
+      value: string,
+      sub: string,
+      valColor: string
+    ) => {
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
 
-    ctx.font = `700 18px ${FONT_MONO}`;
-    ctx.fillStyle = accentColor;
-    drawTrackedText(ctx, label, colX + 28, bannerY + 38, 1.4, colW - 56);
+      ctx.font = `700 18px ${FONT_MONO}`;
+      ctx.fillStyle = accentColor;
+      drawTrackedText(ctx, label, colX + 28, bannerY + 38, 1.4, colW - 56);
 
-    const vSize = fitFontSize(ctx, value, colW - 56, 32, 22, 800, FONT_DISPLAY);
-    ctx.font = `800 ${vSize}px ${FONT_DISPLAY}`;
-    ctx.fillStyle = valColor;
-    ctx.fillText(truncateCanvasText(ctx, value, colW - 56), colX + 28, bannerY + 82);
+      const vSize = fitFontSize(ctx, value, colW - 56, 32, 22, 800, FONT_DISPLAY);
+      ctx.font = `800 ${vSize}px ${FONT_DISPLAY}`;
+      ctx.fillStyle = valColor;
+      ctx.fillText(truncateCanvasText(ctx, value, colW - 56), colX + 28, bannerY + 82);
 
-    ctx.font = `600 19px ${FONT_DISPLAY}`;
-    ctx.fillStyle = '#94A3B8';
-    ctx.fillText(truncateCanvasText(ctx, sub, colW - 56), colX + 28, bannerY + 114);
-  };
+      ctx.font = `600 19px ${FONT_DISPLAY}`;
+      ctx.fillStyle = '#94A3B8';
+      ctx.fillText(truncateCanvasText(ctx, sub, colW - 56), colX + 28, bannerY + 114);
+    };
 
-  drawBannerCol(
-    marginX,
-    halfW,
-    model.footerBanner.leftLabel,
-    model.footerBanner.leftValue,
-    model.footerBanner.leftSub,
-    '#FFFFFF'
-  );
-  drawBannerCol(
-    marginX + halfW,
-    halfW,
-    model.footerBanner.rightLabel,
-    model.footerBanner.rightValue,
-    model.footerBanner.rightSub,
-    '#FCD34D'
-  );
-  ctx.restore();
+    drawBannerCol(
+      marginX,
+      halfW,
+      model.footerBanner.leftLabel,
+      model.footerBanner.leftValue,
+      model.footerBanner.leftSub,
+      '#FFFFFF'
+    );
+    drawBannerCol(
+      marginX + halfW,
+      halfW,
+      model.footerBanner.rightLabel,
+      model.footerBanner.rightValue,
+      model.footerBanner.rightSub,
+      '#FCD34D'
+    );
+    ctx.restore();
+  });
 
   // -------------------------------------------------------------------------
   // 7. Minimal Brand Footer Signature (y: 1628..1683 — clears IG bottom bar)
   // -------------------------------------------------------------------------
-  ctx.save();
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(marginX, 1628);
-  ctx.lineTo(STORY_CARD_WIDTH - marginX, 1628);
-  ctx.stroke();
+  withAnimatedLayer(ctx, anim.brandFooter.alpha, anim.brandFooter.slideY, () => {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(marginX, 1628);
+    ctx.lineTo(STORY_CARD_WIDTH - marginX, 1628);
+    ctx.stroke();
 
-  const footerCenterY = 1668;
-  const brandLabel = 'WHAM • BOULDERING TRACKER';
-  const footerSpacing = 1.8;
-  ctx.font = `700 19px ${FONT_MONO}`;
-  const labelWidth = measureTrackedTextWidth(ctx, brandLabel, footerSpacing);
-  const iconSize = 30;
-  const iconGap = 14;
-  const totalFooterW = iconSize + iconGap + labelWidth;
-  const startX = (STORY_CARD_WIDTH - totalFooterW) / 2;
+    const footerCenterY = 1668;
+    const brandLabel = 'WHAM • BOULDERING TRACKER';
+    const footerSpacing = 1.8;
+    ctx.font = `700 19px ${FONT_MONO}`;
+    const labelWidth = measureTrackedTextWidth(ctx, brandLabel, footerSpacing);
+    const iconSize = 30;
+    const iconGap = 14;
+    const totalFooterW = iconSize + iconGap + labelWidth;
+    const startX = (STORY_CARD_WIDTH - totalFooterW) / 2;
 
-  drawWhamSquircleBadge(ctx, startX, footerCenterY - iconSize / 2, iconSize, accentColor, badgeInkColor);
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#94A3B8';
-  drawTrackedText(ctx, brandLabel, startX + iconSize + iconGap, footerCenterY + 1, footerSpacing);
-  ctx.restore();
+    drawWhamSquircleBadge(ctx, startX, footerCenterY - iconSize / 2, iconSize, accentColor, badgeInkColor);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#94A3B8';
+    drawTrackedText(ctx, brandLabel, startX + iconSize + iconGap, footerCenterY + 1, footerSpacing);
+    ctx.restore();
+  });
 }
 
-async function waitForStoryFonts(timeoutMs = 1200): Promise<void> {
+/**
+ * Draws the complete 1080×1920 Wham Wrapped Instagram Story summary card onto a Canvas element.
+ */
+export function renderWrappedStoryToCanvas(
+  canvas: HTMLCanvasElement,
+  model: WrappedStoryCardModel
+): void {
+  renderWrappedStoryFrame(canvas, model, STORY_VIDEO_DURATION_MS);
+}
+
+export async function waitForStoryFonts(timeoutMs = 1200): Promise<void> {
   if (typeof document === 'undefined' || !('fonts' in document)) return;
   try {
     const loads = Promise.allSettled([
@@ -1432,6 +1567,22 @@ export function canSharePngFiles(): boolean {
   }
   try {
     const probe = new File([new Uint8Array([0])], 'story.png', { type: 'image/png' });
+    return navigator.canShare({ files: [probe] });
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Probes whether the current browser supports Web Share Level 2 MP4 video file sharing.
+ */
+export function canShareVideoFiles(): boolean {
+  if (typeof navigator === 'undefined' || typeof File === 'undefined') return false;
+  if (typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') {
+    return false;
+  }
+  try {
+    const probe = new File([new Uint8Array([0])], 'story.mp4', { type: 'video/mp4' });
     return navigator.canShare({ files: [probe] });
   } catch {
     return false;

@@ -3,6 +3,7 @@ import { Calendar, Flame, Share2, Sparkles, TrendingUp, Zap } from 'lucide-react
 import { Profile } from '../../types';
 import { WrappedData } from '../../lib/wrappedEngine';
 import { ClimberAvatar } from '../ClimberAvatar';
+import { AnimatedNumber, WrappedReveal } from './wrappedMotion';
 
 export interface WrappedHeroSectionProps {
   data: WrappedData;
@@ -20,7 +21,8 @@ export const WrappedHeroSection: React.FC<WrappedHeroSectionProps> = React.memo(
     return (
       <section className="flex flex-col gap-5">
         {/* Editorial Hero Banner */}
-        <div
+        <WrappedReveal
+          immediate
           className="relative overflow-hidden ds-card p-5 sm:p-6 border"
           style={{
             borderColor: `${accentColor}40`,
@@ -101,10 +103,10 @@ export const WrappedHeroSection: React.FC<WrappedHeroSectionProps> = React.memo(
               )}
             </div>
           </div>
-        </div>
+        </WrappedReveal>
 
         {/* 01. YOUR YEAR IN NUMBERS */}
-        <div className="ds-card p-5 sm:p-6 flex flex-col gap-4">
+        <WrappedReveal as="article" delayMs={60} className="ds-card p-5 sm:p-6 flex flex-col gap-4">
           <div className="flex items-center justify-between gap-2">
             <div>
               <p className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-amber-400/90">
@@ -130,7 +132,7 @@ export const WrappedHeroSection: React.FC<WrappedHeroSectionProps> = React.memo(
             <div className="bg-surface-elevated border border-white/[0.06] rounded-2xl p-3.5 sm:p-4">
               <span className="text-[11px] font-semibold text-slate-400">Total Sends</span>
               <div className="font-mono text-2xl sm:text-3xl font-black text-emerald-400 tabular-nums mt-1">
-                {yearInNumbers.totalSends.toLocaleString()}
+                <AnimatedNumber value={yearInNumbers.totalSends} />
               </div>
               <span className="text-[11px] text-slate-400 mt-0.5 block">
                 {isCrew
@@ -145,7 +147,7 @@ export const WrappedHeroSection: React.FC<WrappedHeroSectionProps> = React.memo(
                 Flashes
               </span>
               <div className="font-mono text-2xl sm:text-3xl font-black text-amber-400 tabular-nums mt-1">
-                {yearInNumbers.totalFlashes.toLocaleString()}
+                <AnimatedNumber value={yearInNumbers.totalFlashes} delayMs={60} />
               </div>
               <span className="text-[11px] text-slate-400 mt-0.5 block">
                 {yearInNumbers.totalSends > 0
@@ -157,7 +159,7 @@ export const WrappedHeroSection: React.FC<WrappedHeroSectionProps> = React.memo(
             <div className="bg-surface-elevated border border-white/[0.06] rounded-2xl p-3.5 sm:p-4">
               <span className="text-[11px] font-semibold text-slate-400">Tries Pulled</span>
               <div className="font-mono text-2xl sm:text-3xl font-black text-slate-100 tabular-nums mt-1">
-                {yearInNumbers.totalTries.toLocaleString()}
+                <AnimatedNumber value={yearInNumbers.totalTries} delayMs={120} />
               </div>
               <span className="text-[11px] text-slate-400 mt-0.5 block">
                 {yearInNumbers.sessionDaysCount > 0
@@ -172,7 +174,7 @@ export const WrappedHeroSection: React.FC<WrappedHeroSectionProps> = React.memo(
                 Session Days
               </span>
               <div className="font-mono text-2xl sm:text-3xl font-black text-sky-400 tabular-nums mt-1">
-                {yearInNumbers.sessionDaysCount.toLocaleString()}
+                <AnimatedNumber value={yearInNumbers.sessionDaysCount} delayMs={180} />
               </div>
               <span className="text-[11px] text-slate-400 mt-0.5 block">
                 {yearInNumbers.sessionDaysCount > 0
@@ -198,13 +200,13 @@ export const WrappedHeroSection: React.FC<WrappedHeroSectionProps> = React.memo(
               </div>
             </div>
             <div className="font-mono text-lg sm:text-xl font-black text-amber-300 tabular-nums shrink-0">
-              {yearInNumbers.longestWeeklyStreak}{' '}
+              <AnimatedNumber value={yearInNumbers.longestWeeklyStreak} delayMs={200} />{' '}
               <span className="text-xs font-bold text-amber-200/80">
                 {yearInNumbers.longestWeeklyStreak === 1 ? 'wk' : 'wks'}
               </span>
             </div>
           </div>
-        </div>
+        </WrappedReveal>
       </section>
     );
   }
