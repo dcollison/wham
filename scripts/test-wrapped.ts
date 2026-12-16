@@ -9,6 +9,19 @@ import {
   parseAttemptTimestamp
 } from '../src/lib/wrappedEngine';
 import {
+  STORY_CARD_HEIGHT,
+  STORY_CARD_WIDTH,
+  STORY_SAFE_BOTTOM_Y,
+  STORY_SAFE_TOP_Y,
+  buildStoryCardModel,
+  buildStoryFilename,
+  getContrastingInkColor,
+  hexToRgba,
+  renderWrappedStoryToCanvas,
+  sanitizeAccentHex,
+  shareStoryFile
+} from '../src/lib/wrappedStoryCard';
+import {
   INITIAL_AREAS,
   INITIAL_ATTEMPTS,
   INITIAL_BOULDERS,
@@ -510,4 +523,321 @@ console.log(
   `  CREW: ${seedCrew.yearInNumbers.totalSends} sends (~${seedCrew.verticalHeight.totalMeters}m, ${seedCrew.verticalHeight.shardMultiple}x Shard) | Duo: ${seedCrew.climbingTwin.inseparableDuo!.climberA.display_name} & ${seedCrew.climbingTwin.inseparableDuo!.climberB.display_name} (${seedCrew.climbingTwin.inseparableDuo!.sharedBouldersSent} shared)`
 );
 
-console.log('✓ All Wham Wrapped tests PASSED cleanly!');
+console.log('--- 8. Testing Instagram Story Summary Card Model & Edge Cases ---');
+assert(STORY_CARD_WIDTH === 1080 && STORY_CARD_HEIGHT === 1920, 'Story card dimensions must be 1080x1920 (9:16)');
+
+// Accent hex & rgba helpers
+assert(sanitizeAccentHex('#e2a336') === '#E2A336', '6-digit hex should normalize uppercase');
+assert(sanitizeAccentHex('#abc') === '#AABBCC', '3-digit hex should expand cleanly');
+assert(sanitizeAccentHex('not-a-hex') === '#F59E0B', 'Invalid hex must fall back to Wham Amber');
+assert(sanitizeAccentHex(null) === '#F59E0B', 'Null hex must fall back to Wham Amber');
+assert(hexToRgba('#F59E0B', 0.5) === 'rgba(245, 158, 11, 0.5)', 'hexToRgba must convert accurately');
+assert(hexToRgba('#F59E0B', 2) === 'rgba(245, 158, 11, 1)', 'hexToRgba must clamp alpha <= 1');
+assert(hexToRgba('#F59E0B', -1) === 'rgba(245, 158, 11, 0)', 'hexToRgba must clamp alpha >= 0');
+
+// Contrasting ink helper (WCAG luminance for bright vs dark custom accents)
+assert(getContrastingInkColor('#F59E0B') === '#080A0F', 'Amber accent must use dark carbon ink');
+assert(getContrastingInkColor('#88B832') === '#080A0F', 'Electric Lime accent must use dark carbon ink');
+assert(getContrastingInkColor('#1E293B') === '#FFFFFF', 'Dark slate accent must switch to white ink');
+assert(getContrastingInkColor('#4C1D95') === '#FFFFFF', 'Deep violet accent must switch to white ink');
+assert(getContrastingInkColor('#000') === '#FFFFFF', '3-digit black hex must switch to white ink');
+
+// Filename slug builder
+assert(buildStoryFilename('crew', 'Ignored') === 'wham-wrapped-crew.png', 'Crew filename must be wham-wrapped-crew.png');
+assert(buildStoryFilename('individual', 'Alex') === 'wham-wrapped-alex.png', 'Simple climber name filename');
+assert(buildStoryFilename('individual', '  Dale O\'Brien!  ') === 'wham-wrapped-dale-o-brien.png', 'Special characters sanitized in filename');
+assert(buildStoryFilename('individual', '   ') === 'wham-wrapped.png', 'Blank name falls back to wham-wrapped.png');
+
+const assertCleanStoryModel = (label: string, model: ReturnType<typeof buildStoryCardModel>) => {
+  const serialized = JSON.stringify(model);
+  assert(!serialized.includes('NaN'), `${label}: story card model must not contain NaN`);
+  assert(!serialized.includes('undefined'), `${label}: story card model must not contain undefined`);
+  assert(!serialized.includes('Infinity'), `${label}: story card model must not contain Infinity`);
+  assert(model.kpis.length === 4, `${label}: must have 4 KPIs`);
+  assert(model.dnaTiles.length === 4, `${label}: must have 4 DNA tiles`);
+  assert(
+    !model.dnaTiles.some((t) => t.label === 'HOME TURF' || t.label === 'CLIMBING TWIN'),
+    `${label}: must not include HOME TURF or CLIMBING TWIN tiles`
+  );
+  assert(
+    model.dnaTiles[2].label === 'SEND RATE' && model.dnaTiles[3].label === 'BIGGEST SESSION',
+    `${label}: last two DNA tiles must be SEND RATE and BIGGEST SESSION`
+  );
+  assert(model.title.length > 0 && model.subtitle.length > 0, `${label}: must have title and subtitle`);
+};
+
+// Synthetic Individual Story Model
+const u1Story = buildStoryCardModel(u1Wrapped, '#E2A336');
+assertCleanStoryModel('u1Story', u1Story);
+assert(u1Story.mode === 'individual', 'u1Story mode must be individual');
+assert(u1Story.title === "Alex's Wrapped", `Unexpected title: ${u1Story.title}`);
+assert(u1Story.kpis[0].value === '5', `Expected 5 sends KPI, got ${u1Story.kpis[0].value}`);
+assert(u1Story.kpis[1].value === '2', `Expected 2 flashes KPI, got ${u1Story.kpis[1].value}`);
+assert(u1Story.kpis[2].value === 'V5', `Expected V5 hardest send KPI, got ${u1Story.kpis[2].value}`);
+assert(u1Story.kpis[3].label === 'PEAK 60D ELO', `Expected Peak Elo 4th KPI, got ${u1Story.kpis[3].label}`);
+assert(u1Story.highlight.kind === 'elo_arc' && u1Story.highlight.points.length >= 2, 'u1Story should feature Elo arc highlight');
+assert(u1Story.dnaTiles[0].label === 'SIGNATURE HOLD' && u1Story.dnaTiles[0].value === 'Purple' && u1Story.dnaTiles[0].holdColor === 'Purple', 'u1Story signature hold must be Purple');
+assert(u1Story.dnaTiles[1].label === 'VERTICAL CLIMBED' && u1Story.dnaTiles[1].value === '~22.5m', 'u1Story vertical climbed tile must be ~22.5m');
+assert(u1Story.dnaTiles[2].label === 'SEND RATE' && u1Story.dnaTiles[2].value === '71%', `Expected 71% send rate, got ${u1Story.dnaTiles[2].value}`);
+assert(u1Story.dnaTiles[3].label === 'BIGGEST SESSION' && u1Story.dnaTiles[3].value === '2 Sends', `Expected 2 Sends biggest session, got ${u1Story.dnaTiles[3].value}`);
+
+// Synthetic Crew Story Model
+const crewStory = buildStoryCardModel(crewWrapped, '#2BB3C7');
+assertCleanStoryModel('crewStory', crewStory);
+assert(crewStory.mode === 'crew', 'crewStory mode must be crew');
+assert(crewStory.accentColor === '#F59E0B', 'Crew story card always uses Wham Amber accent');
+assert(crewStory.title === 'Crew Wrapped', `Unexpected crew title: ${crewStory.title}`);
+assert(crewStory.kpis[0].value === '11', `Expected 11 crew sends KPI, got ${crewStory.kpis[0].value}`);
+assert(crewStory.highlight.kind === 'spotlight' && crewStory.highlight.kicker === 'INSEPARABLE CLIMBING DUO', 'Crew story should spotlight inseparable duo');
+
+// Edge cases: empty, unsent-only, single-climber all-flash, Bee hold color
+const emptyStory = buildStoryCardModel(emptyWrapped);
+assertCleanStoryModel('emptyStory', emptyStory);
+assert(emptyStory.kpis[2].value === '—', 'Empty story hardest send must be —');
+assert(emptyStory.dnaTiles[2].value === '—' && emptyStory.dnaTiles[3].value === '—', 'Empty story Send Rate & Biggest Session must be —');
+
+const unsentStory = buildStoryCardModel(unsentOnly);
+assertCleanStoryModel('unsentStory', unsentStory);
+assert(unsentStory.kpis[0].value === '0', 'Unsent-only sends KPI must be 0');
+assert(unsentStory.kpis[2].value === '—', 'Unsent-only hardest send must be —');
+assert(unsentStory.kpis[3].label === 'SESSION DAYS', 'Unsent-only without Elo should fall back to SESSION DAYS');
+assert(unsentStory.dnaTiles[0].value === '—', 'Unsent-only signature hold must be —');
+assert(unsentStory.dnaTiles[2].value === '0%', `Unsent-only send rate must be 0%, got ${unsentStory.dnaTiles[2].value}`);
+assert(unsentStory.dnaTiles[3].value.includes('Tr'), `Unsent-only biggest session must show tries, got ${unsentStory.dnaTiles[3].value}`);
+
+const allFlashStory = buildStoryCardModel(allFlash);
+assertCleanStoryModel('allFlashStory', allFlashStory);
+assert(allFlashStory.kpis[1].sublabel === '100% flash rate', `Expected 100% flash rate, got ${allFlashStory.kpis[1].sublabel}`);
+assert(allFlashStory.highlight.kind === 'spotlight', 'Single Elo point should fall back cleanly from elo_arc to spotlight');
+assert(allFlashStory.dnaTiles[1].label === 'VERTICAL CLIMBED', 'Second DNA tile should be VERTICAL CLIMBED');
+
+// Bee hold color story card check
+const beeWrapped = computeWrappedData({
+  boulders: [
+    { id: 'b_bee', gym_id: 'g1', area_id: 'a1', hold_colour: 'Bee', grade: 'V4', position_order: 1, date_added: '2026-09-01', is_archived: false }
+  ],
+  attempts: [
+    { id: 'at_bee', boulder_id: 'b_bee', user_id: 'u1', status: 'flashed', attempt_count: 1, logged_at: '2026-09-01T18:00:00' }
+  ],
+  climbers: [climbers[0]],
+  gyms,
+  areas,
+  mode: 'individual',
+  userId: 'u1',
+  referenceDate: refDate
+});
+const beeStory = buildStoryCardModel(beeWrapped, '#E2A336');
+assertCleanStoryModel('beeStory', beeStory);
+assert(beeStory.dnaTiles[0].holdColor === 'Bee' && beeStory.dnaTiles[0].value === 'Bee', 'Bee signature hold must preserve Bee color');
+
+// Real seed data story models (all 4 climbers + Crew)
+for (const profile of INITIAL_PROFILES) {
+  const w = computeWrappedData({
+    boulders: INITIAL_BOULDERS,
+    attempts: INITIAL_ATTEMPTS,
+    climbers: INITIAL_PROFILES,
+    gyms: INITIAL_GYMS,
+    areas: INITIAL_AREAS,
+    mode: 'individual',
+    userId: profile.id,
+    referenceDate: seedRef
+  });
+  const s = buildStoryCardModel(w, profile.accent_color || undefined);
+  assertCleanStoryModel(`seed:${profile.display_name}`, s);
+}
+const seedCrewStory = buildStoryCardModel(seedCrew);
+assertCleanStoryModel('seed:crew', seedCrewStory);
+
+// Verify Canvas 2D drawing across all variants with finite-geometry & save/restore assertions
+function verifyCanvasRender(label: string, model: ReturnType<typeof buildStoryCardModel>): void {
+  let saveDepth = 0;
+  let drawCalls = 0;
+  let currentFontSize = 24;
+  const assertFinite = (name: string, ...nums: number[]) => {
+    for (const n of nums) {
+      if (!Number.isFinite(n)) {
+        throw new Error(`${label}: non-finite number in ${name}: ${nums.join(', ')}`);
+      }
+    }
+  };
+  const mockGradient = {
+    addColorStop: (offset: number, color: string) => {
+      assertFinite('addColorStop', offset);
+      assert(offset >= 0 && offset <= 1 && typeof color === 'string', `${label}: invalid color stop`);
+    }
+  };
+  const mockCtx = {
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+    set font(v: string) {
+      const m = /(\d+(?:\.\d+)?)px/.exec(v);
+      if (m) currentFontSize = Number(m[1]);
+    },
+    save: () => {
+      saveDepth += 1;
+    },
+    restore: () => {
+      saveDepth -= 1;
+      assert(saveDepth >= 0, `${label}: unbalanced ctx.restore()`);
+    },
+    translate: (x: number, y: number) => assertFinite('translate', x, y),
+    scale: (x: number, y: number) => assertFinite('scale', x, y),
+    setLineDash: () => {},
+    beginPath: () => {},
+    closePath: () => {},
+    moveTo: (x: number, y: number) => assertFinite('moveTo', x, y),
+    lineTo: (x: number, y: number) => assertFinite('lineTo', x, y),
+    arcTo: (x1: number, y1: number, x2: number, y2: number, r: number) => {
+      assertFinite('arcTo', x1, y1, x2, y2, r);
+      assert(r >= 0, `${label}: negative arcTo radius ${r}`);
+    },
+    arc: (x: number, y: number, r: number, start: number, end: number) => {
+      assertFinite('arc', x, y, r, start, end);
+      assert(r >= 0, `${label}: negative arc radius ${r}`);
+    },
+    fill: () => {
+      drawCalls += 1;
+    },
+    stroke: () => {
+      drawCalls += 1;
+    },
+    fillRect: (x: number, y: number, w: number, h: number) => {
+      assertFinite('fillRect', x, y, w, h);
+      drawCalls += 1;
+    },
+    fillText: (text: string, x: number, y: number) => {
+      assertFinite('fillText', x, y);
+      assert(typeof text === 'string' && !text.includes('NaN'), `${label}: invalid fillText "${text}"`);
+      assert(
+        y >= STORY_SAFE_TOP_Y && y <= STORY_SAFE_BOTTOM_Y,
+        `${label}: fillText "${text}" at y=${y} violates Instagram Story safe zone [${STORY_SAFE_TOP_Y}, ${STORY_SAFE_BOTTOM_Y}]`
+      );
+      drawCalls += 1;
+    },
+    measureText: (text: string) => ({ width: text.length * currentFontSize * 0.6 }),
+    createLinearGradient: (x0: number, y0: number, x1: number, y1: number) => {
+      assertFinite('createLinearGradient', x0, y0, x1, y1);
+      return mockGradient;
+    },
+    createRadialGradient: (x0: number, y0: number, r0: number, x1: number, y1: number, r1: number) => {
+      assertFinite('createRadialGradient', x0, y0, r0, x1, y1, r1);
+      assert(r0 >= 0 && r1 >= 0, `${label}: negative radial gradient radius`);
+      return mockGradient;
+    }
+  };
+
+  const mockCanvas = {
+    width: 0,
+    height: 0,
+    getContext: (type: string) => (type === '2d' ? mockCtx : null)
+  } as unknown as HTMLCanvasElement;
+
+  renderWrappedStoryToCanvas(mockCanvas, model);
+  assert(mockCanvas.width === STORY_CARD_WIDTH && mockCanvas.height === STORY_CARD_HEIGHT, `${label}: canvas dimensions must be 1080x1920`);
+  assert(saveDepth === 0, `${label}: ctx.save/restore unbalanced (depth=${saveDepth})`);
+  assert(drawCalls > 40, `${label}: expected substantial draw calls, got ${drawCalls}`);
+}
+
+verifyCanvasRender('u1Story', u1Story);
+verifyCanvasRender('crewStory', crewStory);
+verifyCanvasRender('emptyStory', emptyStory);
+verifyCanvasRender('unsentStory', unsentStory);
+verifyCanvasRender('allFlashStory', allFlashStory);
+verifyCanvasRender('beeStory', beeStory);
+verifyCanvasRender('seedCrewStory', seedCrewStory);
+
+// Stress-test extremely long names/labels on Canvas truncation & font fitting
+const longNameStory = {
+  ...u1Story,
+  title: "Bartholomew-Alexander-Maximilian-Wellington's Wrapped",
+  subtitle: 'A very very very long subtitle that must truncate cleanly without overflowing the 1080px canvas margins',
+  dateSpanLabel: 'JANUARY 2025 – DECEMBER 2026'
+};
+verifyCanvasRender('longNameStory', longNameStory);
+
+// Stress-test dark custom accent + spotlight without secondaryLine
+const darkSpotlightStory = {
+  ...allFlashStory,
+  accentColor: '#4C1D95',
+  highlight: {
+    kind: 'spotlight' as const,
+    kicker: 'BIGGEST SINGLE SESSION',
+    headline: 'Bond',
+    subline: '1 Sept · 2 flashes · Top V3',
+    secondaryLine: null,
+    metricValue: '2',
+    metricLabel: 'SENDS'
+  }
+};
+verifyCanvasRender('darkSpotlightStory', darkSpotlightStory);
+
+// Verify Web Share API sends files-only payload (no text/title that hides Instagram/Save Image on iOS)
+(async () => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    let capturedPayload: ShareData | null = null;
+    const dummyFile = { name: 'wham-wrapped-alex.png', type: 'image/png' } as unknown as File;
+
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        canShare: (data: ShareData) => Boolean(data.files && data.files.length === 1),
+        share: async (data: ShareData) => {
+          capturedPayload = data;
+        }
+      }
+    });
+
+    const sharedResult = await shareStoryFile(dummyFile, u1Story);
+    assert(sharedResult === 'shared', `Expected 'shared', got ${sharedResult}`);
+    assert(
+      capturedPayload !== null &&
+        Array.isArray((capturedPayload as ShareData).files) &&
+        (capturedPayload as ShareData).files!.length === 1 &&
+        (capturedPayload as ShareData).text === undefined &&
+        (capturedPayload as ShareData).title === undefined,
+      'shareStoryFile must share files-only payload without text or title'
+    );
+
+    // Cross-realm / plain object AbortError must cleanly resolve as 'cancelled'
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        canShare: () => true,
+        share: async () => {
+          throw { name: 'AbortError', message: 'User cancelled' };
+        }
+      }
+    });
+    const cancelledResult = await shareStoryFile(dummyFile, u1Story);
+    assert(cancelledResult === 'cancelled', `Expected 'cancelled' on AbortError, got ${cancelledResult}`);
+
+    // Unsupported browser must return 'unsupported'
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        canShare: () => false,
+        share: async () => {}
+      }
+    });
+    const unsupportedResult = await shareStoryFile(dummyFile, u1Story);
+    assert(unsupportedResult === 'unsupported', `Expected 'unsupported', got ${unsupportedResult}`);
+  } finally {
+    if (originalNavigator) {
+      Object.defineProperty(globalThis, 'navigator', originalNavigator);
+    } else {
+      delete (globalThis as { navigator?: unknown }).navigator;
+    }
+  }
+
+  console.log('✓ Instagram Story summary card models, Canvas 2D geometry, safe zones & Web Share verified');
+  console.log('✓ All Wham Wrapped tests PASSED cleanly!');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

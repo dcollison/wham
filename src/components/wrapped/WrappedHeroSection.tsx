@@ -1,5 +1,5 @@
 import React from 'react';
-import { Calendar, Flame, Sparkles, TrendingUp, Zap } from 'lucide-react';
+import { Calendar, Flame, Share2, Sparkles, TrendingUp, Zap } from 'lucide-react';
 import { Profile } from '../../types';
 import { WrappedData } from '../../lib/wrappedEngine';
 import { ClimberAvatar } from '../ClimberAvatar';
@@ -8,10 +8,11 @@ export interface WrappedHeroSectionProps {
   data: WrappedData;
   climbers: Profile[];
   accentColor: string;
+  onOpenStoryExport?: () => void;
 }
 
 export const WrappedHeroSection: React.FC<WrappedHeroSectionProps> = React.memo(
-  ({ data, climbers, accentColor }) => {
+  ({ data, climbers, accentColor, onOpenStoryExport }) => {
     const { mode, climber, yearInNumbers } = data;
     const isCrew = mode === 'crew';
     const subjectName = isCrew ? 'The Crew' : climber?.display_name || 'Climber';
@@ -54,32 +55,50 @@ export const WrappedHeroSection: React.FC<WrappedHeroSectionProps> = React.memo(
               )}
             </div>
 
-            <div className="flex items-center gap-3 sm:gap-3.5 min-w-0">
-              {isCrew ? (
-                <div className="flex items-center -space-x-2 shrink-0">
-                  {climbers.slice(0, 5).map((c) => (
-                    <div
-                      key={c.id}
-                      className="rounded-full ring-2 ring-surface"
-                    >
-                      <ClimberAvatar profile={c} size="sm" />
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <ClimberAvatar profile={climber} size="lg" showBorderRing />
-              )}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3 sm:gap-3.5 min-w-0 flex-1">
+                {isCrew ? (
+                  <div className="flex items-center -space-x-2 shrink-0">
+                    {climbers.slice(0, 5).map((c) => (
+                      <div
+                        key={c.id}
+                        className="rounded-full ring-2 ring-surface"
+                      >
+                        <ClimberAvatar profile={c} size="sm" />
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <ClimberAvatar profile={climber} size="lg" showBorderRing />
+                )}
 
-              <div className="min-w-0 flex-1">
-                <h1 className="text-xl sm:text-3xl font-extrabold text-white tracking-tight leading-tight break-words">
-                  {isCrew ? 'Crew Season Recap' : `${subjectName}'s Wrapped`}
-                </h1>
-                <p className="text-xs sm:text-sm text-slate-300 mt-1">
-                  {isCrew
-                    ? `${yearInNumbers.activeClimbersCount} active climbers · ${yearInNumbers.uniqueBouldersSent} distinct boulders conquered`
-                    : `${yearInNumbers.sessionDaysCount} session ${yearInNumbers.sessionDaysCount === 1 ? 'day' : 'days'} logged across the Wham era`}
-                </p>
+                <div className="min-w-0 flex-1">
+                  <h1 className="text-xl sm:text-3xl font-extrabold text-white tracking-tight leading-tight break-words">
+                    {isCrew ? 'Crew Season Recap' : `${subjectName}'s Wrapped`}
+                  </h1>
+                  <p className="text-xs sm:text-sm text-slate-300 mt-1">
+                    {isCrew
+                      ? `${yearInNumbers.activeClimbersCount} active climbers · ${yearInNumbers.uniqueBouldersSent} distinct boulders conquered`
+                      : `${yearInNumbers.sessionDaysCount} session ${yearInNumbers.sessionDaysCount === 1 ? 'day' : 'days'} logged across the Wham era`}
+                  </p>
+                </div>
               </div>
+
+              {onOpenStoryExport && (
+                <button
+                  type="button"
+                  onClick={onOpenStoryExport}
+                  style={{
+                    backgroundColor: `${accentColor}20`,
+                    borderColor: `${accentColor}55`,
+                    color: accentColor
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 w-full sm:w-auto min-h-[44px] px-4 py-2 rounded-full border font-bold text-xs transition-all hover:brightness-110 active-press shrink-0"
+                >
+                  <Share2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Share Story</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
